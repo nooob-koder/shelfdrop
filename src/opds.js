@@ -1,6 +1,4 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs';
-import fsp from 'node:fs/promises';
 import express from 'express';
 import { config } from './config.js';
 import { store } from './store.js';
@@ -21,13 +19,14 @@ function safeEqual(a, b) {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
-function sanitizeDownloadFilename(title) {
+function sanitizeDownloadFilename(title, fileExt = 'epub') {
   const cleaned = String(title || 'book')
     .replace(/[\\/:*?"<>|]/g, '')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 80);
-  return `${cleaned || 'book'}.epub`;
+  const ext = fileExt === 'mobi' ? 'mobi' : 'epub';
+  return `${cleaned || 'book'}.${ext}`;
 }
 
 export function getRequestBaseUrl(req) {
@@ -36,37 +35,41 @@ export function getRequestBaseUrl(req) {
   return `${proto}://${host}`;
 }
 
-export function opdsAuthMiddleware(req, res, next) {
-  const settings = store.getSettings();
-  const envUser = config.opdsUser;
-  const envPass = config.opdsPass;
-  const uiPass = settings.opdsPasscode;
+export async function opdsAuthMiddleware(req, res, next) {
+  try {
+    const settings = await store.getSettings();
+    const envUser = config.opdsUser;
+    const envPass = config.opdsPass;
+    const uiPass = settings.opdsPasscode;
 
-  if (!envUser && !envPass && !uiPass) {
-    return next();
-  }
+    if (!envUser && !envPass && !uiPass) {
+      return next();
+    }
 
-  const header = req.headers.authorization || '';
-  if (!header.startsWith('Basic ')) {
+    const header = req.headers.authorization || '';
+    if (!header.startsWith('Basic ')) {
+      res.setHeader('WWW-Authenticate', 'Basic realm="ShelfDrop OPDS"');
+      return res.status(401).send('Authentication required for ShelfDrop OPDS');
+    }
+
+    const decoded = Buffer.from(header.slice(6), 'base64').toString('utf8');
+    const sep = decoded.indexOf(':');
+    const user = sep >= 0 ? decoded.slice(0, sep) : '';
+    const pass = sep >= 0 ? decoded.slice(sep + 1) : '';
+
+    if (envUser || envPass) {
+      const userOk = envUser ? safeEqual(user, envUser) : true;
+      const passOk = envPass ? safeEqual(pass, envPass) : true;
+      if (userOk && passOk) return next();
+    } else if (uiPass && safeEqual(pass, uiPass)) {
+      return next();
+    }
+
     res.setHeader('WWW-Authenticate', 'Basic realm="ShelfDrop OPDS"');
-    return res.status(401).send('Authentication required for ShelfDrop OPDS');
+    return res.status(401).send('Invalid OPDS credentials');
+  } catch (err) {
+    next(err);
   }
-
-  const decoded = Buffer.from(header.slice(6), 'base64').toString('utf8');
-  const sep = decoded.indexOf(':');
-  const user = sep >= 0 ? decoded.slice(0, sep) : '';
-  const pass = sep >= 0 ? decoded.slice(sep + 1) : '';
-
-  if (envUser || envPass) {
-    const userOk = envUser ? safeEqual(user, envUser) : true;
-    const passOk = envPass ? safeEqual(pass, envPass) : true;
-    if (userOk && passOk) return next();
-  } else if (uiPass && safeEqual(pass, uiPass)) {
-    return next();
-  }
-
-  res.setHeader('WWW-Authenticate', 'Basic realm="ShelfDrop OPDS"');
-  return res.status(401).send('Invalid OPDS credentials');
 }
 
 export function buildOpdsFeedXml(books, baseUrl) {
@@ -82,6 +85,7 @@ export function buildOpdsFeedXml(books, baseUrl) {
       if (book.publishedDate) summaryParts.push(book.publishedDate);
       if (book.comments) summaryParts.push(book.comments);
       const summary = summaryParts.join(' • ');
+      const mime = book.mimeType || 'application/epub+zip';
 
       return `  <entry>
     <id>urn:shelfdrop:book:${escapeXml(book.id)}</id>
@@ -95,7 +99,7 @@ export function buildOpdsFeedXml(books, baseUrl) {
     ${book.publisher ? `<dc:publisher>${escapeXml(book.publisher)}</dc:publisher>` : ''}
     ${coverUrl ? `<link rel="http://opds-spec.org/image" href="${escapeXml(coverUrl)}" type="${escapeXml(book.coverMime || 'image/jpeg')}"/>` : ''}
     ${coverUrl ? `<link rel="http://opds-spec.org/image/thumbnail" href="${escapeXml(coverUrl)}" type="${escapeXml(book.coverMime || 'image/jpeg')}"/>` : ''}
-    <link rel="http://opds-spec.org/acquisition" href="${escapeXml(downloadUrl)}" type="application/epub+zip"${book.epubSize ? ` length="${book.epubSize}"` : ''}/>
+    <link rel="http://opds-spec.org/acquisition" href="${escapeXml(downloadUrl)}" type="${escapeXml(mime)}"${book.fileSize ? ` length="${book.fileSize}"` : ''}/>
   </entry>`;
     })
     .join('\n');
@@ -121,98 +125,132 @@ export function createOpdsRouter() {
   const router = express.Router();
   router.use(opdsAuthMiddleware);
 
-  router.get(['/', '/feed.xml'], (req, res) => {
-    const baseUrl = getRequestBaseUrl(req);
-    // Include queued books and recently delivered books still in their grace window
-    const available = store.listBooks().filter((b) => !b.fileDeleted && b.epubPath && (b.status === 'queued' || b.status === 'delivered'));
-    const xml = buildOpdsFeedXml(available, baseUrl);
-    res.setHeader('Content-Type', 'application/atom+xml;profile=opds-catalog;kind=acquisition;charset=utf-8');
-    res.setHeader('Cache-Control', 'no-store');
-    res.send(xml);
+  router.get(['/', '/feed.xml'], async (req, res, next) => {
+    try {
+      const baseUrl = getRequestBaseUrl(req);
+      const available = await store.listAvailableBooks();
+      const xml = buildOpdsFeedXml(available, baseUrl);
+      res.setHeader('Content-Type', 'application/atom+xml;profile=opds-catalog;kind=acquisition;charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(xml);
+    } catch (err) {
+      next(err);
+    }
   });
 
   router.get('/cover/:id', async (req, res) => {
-    const book = store.getBook(req.params.id);
-    if (!book || !book.coverPath || book.fileDeleted) {
-      return res.status(404).end();
-    }
     try {
-      await fsp.access(book.coverPath);
-      res.setHeader('Content-Type', book.coverMime || 'image/jpeg');
+      const book = await store.getBook(req.params.id);
+      if (!book || !book.coverPath || book.fileDeleted) {
+        return res.status(404).end();
+      }
+
+      if (!store.isConfigured()) {
+        const mem = store.getMemoryFile(book.coverPath);
+        if (!mem) return res.status(404).end();
+        res.setHeader('Content-Type', mem.contentType || book.coverMime || 'image/jpeg');
+        res.setHeader('Cache-Control', 'public, max-age=3600');
+        return res.send(mem.buffer);
+      }
+
+      const signedUrl = await store.createSignedDownloadUrl(book.coverPath, 120);
+      const upstream = await fetch(signedUrl);
+      if (!upstream.ok || !upstream.body) return res.status(404).end();
+
+      res.setHeader('Content-Type', book.coverMime || upstream.headers.get('content-type') || 'image/jpeg');
       res.setHeader('Cache-Control', 'public, max-age=3600');
-      fs.createReadStream(book.coverPath).pipe(res);
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      return res.send(buf);
     } catch {
-      res.status(404).end();
+      return res.status(404).end();
     }
   });
 
   const handleDownload = async (req, res) => {
-    const book = store.getBook(req.params.id);
-    if (!book || !book.epubPath || book.fileDeleted) {
-      return res.status(404).send('Book no longer available');
-    }
-
-    let stat;
     try {
-      stat = await fsp.stat(book.epubPath);
+      const book = await store.getBook(req.params.id);
+      if (!book || !book.storagePath || book.fileDeleted) {
+        return res.status(404).send('Book no longer available');
+      }
+
+      const fileName = sanitizeDownloadFilename(book.title, book.fileExt);
+      const mimeType = book.mimeType || 'application/epub+zip';
+      res.setHeader('Content-Type', mimeType);
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${fileName}"; filename*=UTF-8''${encodeURIComponent(fileName)}`
+      );
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Cache-Control', 'no-store');
+
+      if (req.method === 'HEAD') {
+        if (book.fileSize) res.setHeader('Content-Length', String(book.fileSize));
+        return res.status(200).end();
+      }
+
+      if (!store.isConfigured()) {
+        const mem = store.getMemoryFile(book.storagePath);
+        if (!mem) return res.status(404).send('Book file missing');
+        res.setHeader('Content-Length', String(mem.buffer.length));
+        res.status(200).write(mem.buffer);
+        await store.markDelivered(book.id);
+        return res.end();
+      }
+
+      const signedUrl = await store.createSignedDownloadUrl(book.storagePath, 300);
+      const upstreamHeaders = {};
+      if (req.headers.range) upstreamHeaders.Range = req.headers.range;
+
+      const upstream = await fetch(signedUrl, { headers: upstreamHeaders });
+      if (!upstream.ok || !upstream.body) {
+        return res.status(upstream.status === 416 ? 416 : 404).send('Book file unavailable');
+      }
+
+      const contentLength = upstream.headers.get('content-length');
+      const contentRange = upstream.headers.get('content-range');
+      if (contentLength) res.setHeader('Content-Length', contentLength);
+      if (contentRange) res.setHeader('Content-Range', contentRange);
+      res.status(upstream.status);
+
+      let aborted = false;
+      req.on('close', () => {
+        if (!res.writableFinished) aborted = true;
+      });
+
+      const reader = upstream.body.getReader();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (aborted) {
+          await reader.cancel().catch(() => {});
+          return res.end();
+        }
+        const ok = res.write(Buffer.from(value));
+        if (!ok) {
+          await new Promise((resolve) => res.once('drain', resolve));
+        }
+      }
+
+      // Check whether this request reached the end of the file
+      let reachedEnd = upstream.status === 200;
+      if (upstream.status === 206 && contentRange) {
+        const m = contentRange.match(/bytes \d+-(\d+)\/(\d+)/);
+        if (m && Number(m[1]) >= Number(m[2]) - 1) {
+          reachedEnd = true;
+        }
+      }
+
+      if (!aborted && reachedEnd) {
+        await store.markDelivered(book.id).catch(() => {});
+      }
+
+      return res.end();
     } catch {
-      return res.status(404).send('Book file missing');
-    }
-
-    const fileName = sanitizeDownloadFilename(book.title);
-    res.setHeader('Content-Type', 'application/epub+zip');
-    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"; filename*=UTF-8''${encodeURIComponent(fileName)}`);
-    res.setHeader('Accept-Ranges', 'bytes');
-    res.setHeader('Cache-Control', 'no-store');
-
-    if (req.method === 'HEAD') {
-      res.setHeader('Content-Length', String(stat.size));
-      return res.status(200).end();
-    }
-
-    const range = req.headers.range;
-    let start = 0;
-    let end = stat.size - 1;
-    let statusCode = 200;
-
-    if (range) {
-      const match = range.match(/^bytes=(\d*)-(\d*)$/);
-      if (!match) {
-        res.setHeader('Content-Range', `bytes */${stat.size}`);
-        return res.status(416).end();
+      if (!res.headersSent) {
+        return res.status(500).send('Failed to stream book');
       }
-      start = match[1] ? Number.parseInt(match[1], 10) : 0;
-      end = match[2] ? Number.parseInt(match[2], 10) : stat.size - 1;
-      if (start >= stat.size || end >= stat.size || start > end) {
-        res.setHeader('Content-Range', `bytes */${stat.size}`);
-        return res.status(416).end();
-      }
-      statusCode = 206;
-      res.setHeader('Content-Range', `bytes ${start}-${end}/${stat.size}`);
+      return res.end();
     }
-
-    const chunkSize = end - start + 1;
-    res.setHeader('Content-Length', String(chunkSize));
-    res.status(statusCode);
-
-    let aborted = false;
-    req.on('close', () => {
-      if (!res.writableFinished) aborted = true;
-    });
-
-    const stream = fs.createReadStream(book.epubPath, { start, end });
-    stream.on('error', () => {
-      if (!res.headersSent) res.status(500).end();
-    });
-
-    res.on('finish', () => {
-      // Only mark as delivered when the end of the file was reached without client abort
-      if (!aborted && end >= stat.size - 1) {
-        store.markDelivered(book.id).catch(() => {});
-      }
-    });
-
-    stream.pipe(res);
   };
 
   router.head('/download/:id', handleDownload);

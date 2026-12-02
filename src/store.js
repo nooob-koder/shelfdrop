@@ -1,257 +1,575 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs';
-import fsp from 'node:fs/promises';
-import path from 'node:path';
-import { config, ensureDataDirs } from './config.js';
+import { createClient } from '@supabase/supabase-js';
+import { config } from './config.js';
 
-const STATE_FILE = path.join(config.dataDir, 'state.json');
+function mapBookFromDb(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    status: row.status,
+    originalFilename: row.original_filename,
+    originalExt: row.original_ext,
+    converted: Boolean(row.converted),
+    fileExt: row.file_ext,
+    mimeType: row.mime_type,
+    storagePath: row.storage_path || '',
+    coverPath: row.cover_path || '',
+    coverMime: row.cover_mime || '',
+    fileSize: Number(row.file_size || 0),
+    title: row.title || '',
+    authors: row.authors || '',
+    comments: row.comments || '',
+    publisher: row.publisher || '',
+    publishedDate: row.published_date || '',
+    language: row.language || '',
+    tags: row.tags || '',
+    isbn: row.isbn || '',
+    series: row.series || '',
+    seriesIndex: row.series_index || '',
+    downloadCount: Number(row.download_count || 0),
+    fileDeleted: Boolean(row.file_deleted),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    deliveredAt: row.delivered_at || null,
+    deleteAfter: row.delete_after || null,
+    deletedAt: row.deleted_at || null
+  };
+}
 
-const DEFAULT_STATE = {
-  settings: {
-    opdsPasscode: '',
-    autoDeleteAfterTransfer: true,
-    autoDeleteDelaySeconds: config.autoDeleteSeconds
-  },
-  books: []
-};
-
-class BookStore {
+class SupabaseBookStore {
   constructor() {
-    ensureDataDirs();
-    this.state = this.loadStateSync();
-    this.cleanupTimers = new Map();
-    this.sweepInterval = null;
-    this.writeQueue = Promise.resolve();
-  }
-
-  loadStateSync() {
-    try {
-      const raw = fs.readFileSync(STATE_FILE, 'utf8');
-      const parsed = JSON.parse(raw);
-      return {
-        settings: {
-          ...DEFAULT_STATE.settings,
-          ...(parsed.settings || {})
-        },
-        books: Array.isArray(parsed.books) ? parsed.books : []
-      };
-    } catch {
-      return structuredClone(DEFAULT_STATE);
-    }
-  }
-
-  async persist() {
-    this.writeQueue = this.writeQueue.then(async () => {
-      ensureDataDirs();
-      const tmpPath = `${STATE_FILE}.tmp`;
-      await fsp.writeFile(tmpPath, JSON.stringify(this.state, null, 2), 'utf8');
-      await fsp.rename(tmpPath, STATE_FILE);
+    this.client = createClient(config.supabaseUrl, config.supabaseServiceKey, {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false
+      }
     });
-    return this.writeQueue;
+    this.bucket = config.supabaseBucket;
   }
 
-  getSettings() {
-    const envProtected = Boolean(config.opdsPass || config.opdsUser);
-    return {
-      ...this.state.settings,
-      envAuthActive: envProtected,
-      authEnabled: envProtected || Boolean(this.state.settings.opdsPasscode)
-    };
-  }
-
-  async updateSettings(patch) {
-    const next = { ...this.state.settings };
-    if (typeof patch.opdsPasscode === 'string') {
-      next.opdsPasscode = patch.opdsPasscode.trim().slice(0, 64);
-    }
-    if (typeof patch.autoDeleteAfterTransfer === 'boolean') {
-      next.autoDeleteAfterTransfer = patch.autoDeleteAfterTransfer;
-    }
-    if (typeof patch.autoDeleteDelaySeconds === 'number' && Number.isFinite(patch.autoDeleteDelaySeconds)) {
-      next.autoDeleteDelaySeconds = Math.max(5, Math.min(3600, Math.round(patch.autoDeleteDelaySeconds)));
-    }
-    this.state.settings = next;
-    await this.persist();
-    return this.getSettings();
-  }
-
-  listBooks({ includeDrafts = false } = {}) {
-    return this.state.books
-      .filter((b) => includeDrafts || b.status !== 'draft')
-      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
-  }
-
-  listQueuedBooks() {
-    return this.state.books
-      .filter((b) => b.status === 'queued' && b.epubPath)
-      .sort((a, b) => new Date(b.queuedAt || b.createdAt).getTime() - new Date(a.queuedAt || a.createdAt).getTime());
-  }
-
-  getBook(id) {
-    return this.state.books.find((b) => b.id === id) || null;
+  isConfigured() {
+    return true;
   }
 
   createId() {
     return crypto.randomUUID();
   }
 
-  async addBook(book) {
+  async getSettings() {
+    const { data, error } = await this.client
+      .from('shelfdrop_settings')
+      .select('*')
+      .eq('id', 1)
+      .maybeSingle();
+
+    if (error) throw new Error(error.message);
+
+    const row = data || {
+      opds_passcode: '',
+      auto_delete_after_transfer: true,
+      auto_delete_delay_seconds: config.autoDeleteSeconds
+    };
+
+    const envAuthActive = Boolean(config.opdsPass || config.opdsUser);
+    return {
+      opdsPasscode: row.opds_passcode || '',
+      autoDeleteAfterTransfer: row.auto_delete_after_transfer !== false,
+      autoDeleteDelaySeconds: Number(row.auto_delete_delay_seconds ?? config.autoDeleteSeconds),
+      envAuthActive,
+      authEnabled: envAuthActive || Boolean(row.opds_passcode)
+    };
+  }
+
+  async updateSettings(patch) {
+    const current = await this.getSettings();
+    const next = {
+      id: 1,
+      opds_passcode:
+        typeof patch.opdsPasscode === 'string'
+          ? patch.opdsPasscode.trim().slice(0, 64)
+          : current.opdsPasscode,
+      auto_delete_after_transfer:
+        typeof patch.autoDeleteAfterTransfer === 'boolean'
+          ? patch.autoDeleteAfterTransfer
+          : current.autoDeleteAfterTransfer,
+      auto_delete_delay_seconds:
+        typeof patch.autoDeleteDelaySeconds === 'number' && Number.isFinite(patch.autoDeleteDelaySeconds)
+          ? Math.max(0, Math.min(3600, Math.round(patch.autoDeleteDelaySeconds)))
+          : current.autoDeleteDelaySeconds,
+      updated_at: new Date().toISOString()
+    };
+
+    const { error } = await this.client
+      .from('shelfdrop_settings')
+      .upsert(next, { onConflict: 'id' });
+
+    if (error) throw new Error(error.message);
+    return this.getSettings();
+  }
+
+  async removeStorageFiles(paths) {
+    const valid = paths.filter(Boolean);
+    if (valid.length === 0) return;
+    await this.client.storage.from(this.bucket).remove(valid).catch(() => {});
+  }
+
+  async sweepExpired() {
+    const nowIso = new Date().toISOString();
+    const staleQueuedIso = new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString();
+
+    const { data: expired } = await this.client
+      .from('shelfdrop_books')
+      .select('*')
+      .eq('file_deleted', false)
+      .or(`delete_after.lte.${nowIso},and(status.eq.queued,created_at.lt.${staleQueuedIso})`);
+
+    if (expired && expired.length > 0) {
+      const paths = [];
+      for (const row of expired) {
+        if (row.storage_path) paths.push(row.storage_path);
+        if (row.cover_path) paths.push(row.cover_path);
+      }
+      await this.removeStorageFiles(paths);
+
+      for (const row of expired) {
+        await this.client
+          .from('shelfdrop_books')
+          .update({
+            file_deleted: true,
+            storage_path: '',
+            cover_path: '',
+            deleted_at: nowIso,
+            status: row.status === 'delivered' ? 'delivered' : 'deleted',
+            updated_at: nowIso
+          })
+          .eq('id', row.id);
+      }
+    }
+
+    // Purge old zero-byte history records older than 24h
+    const oldHistoryIso = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+    await this.client
+      .from('shelfdrop_books')
+      .delete()
+      .eq('file_deleted', true)
+      .lt('deleted_at', oldHistoryIso);
+  }
+
+  async listBooks() {
+    await this.sweepExpired().catch(() => {});
+    const { data, error } = await this.client
+      .from('shelfdrop_books')
+      .select('*')
+      .order('updated_at', { ascending: false })
+      .limit(50);
+    if (error) throw new Error(error.message);
+    return (data || []).map(mapBookFromDb);
+  }
+
+  async listAvailableBooks() {
+    await this.sweepExpired().catch(() => {});
+    const { data, error } = await this.client
+      .from('shelfdrop_books')
+      .select('*')
+      .eq('file_deleted', false)
+      .in('status', ['queued', 'delivered'])
+      .order('updated_at', { ascending: false })
+      .limit(50);
+    if (error) throw new Error(error.message);
+    return (data || []).map(mapBookFromDb);
+  }
+
+  async getBook(id) {
+    const { data, error } = await this.client
+      .from('shelfdrop_books')
+      .select('*')
+      .eq('id', id)
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    return mapBookFromDb(data);
+  }
+
+  async createUploadUrls({ bookId, fileExt, coverExt }) {
+    const storagePath = `books/${bookId}.${fileExt}`;
+    const { data: fileData, error: fileErr } = await this.client.storage
+      .from(this.bucket)
+      .createSignedUploadUrl(storagePath, { upsert: true });
+
+    if (fileErr) throw new Error(fileErr.message);
+
+    let coverUpload = null;
+    if (coverExt) {
+      const coverPath = `covers/${bookId}.${coverExt}`;
+      const { data: covData, error: covErr } = await this.client.storage
+        .from(this.bucket)
+        .createSignedUploadUrl(coverPath, { upsert: true });
+      if (covErr) throw new Error(covErr.message);
+      coverUpload = {
+        path: coverPath,
+        signedUrl: covData.signedUrl,
+        token: covData.token
+      };
+    }
+
+    return {
+      bookId,
+      fileUpload: {
+        path: storagePath,
+        signedUrl: fileData.signedUrl,
+        token: fileData.token
+      },
+      coverUpload
+    };
+  }
+
+  async createBook(book) {
+    const now = new Date().toISOString();
+    const row = {
+      id: book.id || this.createId(),
+      status: 'queued',
+      original_filename: book.originalFilename || 'book.epub',
+      original_ext: book.originalExt || 'EPUB',
+      converted: Boolean(book.converted),
+      file_ext: book.fileExt || 'epub',
+      mime_type: book.mimeType || 'application/epub+zip',
+      storage_path: book.storagePath,
+      cover_path: book.coverPath || '',
+      cover_mime: book.coverMime || '',
+      file_size: Number(book.fileSize || 0),
+      title: book.title || 'Untitled Book',
+      authors: book.authors || '',
+      comments: book.comments || '',
+      publisher: book.publisher || '',
+      published_date: book.publishedDate || '',
+      language: book.language || '',
+      tags: book.tags || '',
+      isbn: book.isbn || '',
+      series: book.series || '',
+      series_index: book.seriesIndex || '',
+      download_count: 0,
+      file_deleted: false,
+      created_at: now,
+      updated_at: now
+    };
+
+    const { data, error } = await this.client
+      .from('shelfdrop_books')
+      .upsert(row, { onConflict: 'id' })
+      .select('*')
+      .single();
+
+    if (error) throw new Error(error.message);
+    return mapBookFromDb(data);
+  }
+
+  async updateBook(id, patch) {
+    const existing = await this.getBook(id);
+    if (!existing) return null;
+
+    if (patch.replaceCoverPath && existing.coverPath && existing.coverPath !== patch.replaceCoverPath) {
+      await this.removeStorageFiles([existing.coverPath]);
+    }
+    if (patch.replaceStoragePath && existing.storagePath && existing.storagePath !== patch.replaceStoragePath) {
+      await this.removeStorageFiles([existing.storagePath]);
+    }
+
+    const updateRow = {
+      updated_at: new Date().toISOString()
+    };
+    const fieldMap = {
+      title: 'title',
+      authors: 'authors',
+      comments: 'comments',
+      publisher: 'publisher',
+      publishedDate: 'published_date',
+      language: 'language',
+      tags: 'tags',
+      isbn: 'isbn',
+      series: 'series',
+      seriesIndex: 'series_index',
+      coverPath: 'cover_path',
+      coverMime: 'cover_mime',
+      storagePath: 'storage_path',
+      fileSize: 'file_size'
+    };
+
+    for (const [k, col] of Object.entries(fieldMap)) {
+      if (patch[k] !== undefined) updateRow[col] = patch[k];
+    }
+
+    const { data, error } = await this.client
+      .from('shelfdrop_books')
+      .update(updateRow)
+      .eq('id', id)
+      .select('*')
+      .single();
+
+    if (error) throw new Error(error.message);
+    return mapBookFromDb(data);
+  }
+
+  async createSignedDownloadUrl(objectPath, expiresInSeconds = 120) {
+    const { data, error } = await this.client.storage
+      .from(this.bucket)
+      .createSignedUrl(objectPath, expiresInSeconds);
+    if (error) throw new Error(error.message);
+    return data.signedUrl;
+  }
+
+  async markDelivered(id) {
+    const book = await this.getBook(id);
+    if (!book || book.fileDeleted) return book;
+
+    const settings = await this.getSettings();
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+
+    if (!settings.autoDeleteAfterTransfer) {
+      const { data, error } = await this.client
+        .from('shelfdrop_books')
+        .update({
+          status: 'delivered',
+          delivered_at: nowIso,
+          download_count: (book.downloadCount || 0) + 1,
+          delete_after: null,
+          updated_at: nowIso
+        })
+        .eq('id', id)
+        .select('*')
+        .single();
+      if (error) throw new Error(error.message);
+      return mapBookFromDb(data);
+    }
+
+    if (settings.autoDeleteDelaySeconds === 0) {
+      await this.removeStorageFiles([book.storagePath, book.coverPath]);
+      const { data, error } = await this.client
+        .from('shelfdrop_books')
+        .update({
+          status: 'delivered',
+          delivered_at: nowIso,
+          download_count: (book.downloadCount || 0) + 1,
+          file_deleted: true,
+          storage_path: '',
+          cover_path: '',
+          delete_after: nowIso,
+          deleted_at: nowIso,
+          updated_at: nowIso
+        })
+        .eq('id', id)
+        .select('*')
+        .single();
+      if (error) throw new Error(error.message);
+      return mapBookFromDb(data);
+    }
+
+    const deleteAfter = new Date(nowMs + settings.autoDeleteDelaySeconds * 1000).toISOString();
+    const { data, error } = await this.client
+      .from('shelfdrop_books')
+      .update({
+        status: 'delivered',
+        delivered_at: nowIso,
+        download_count: (book.downloadCount || 0) + 1,
+        delete_after: deleteAfter,
+        updated_at: nowIso
+      })
+      .eq('id', id)
+      .select('*')
+      .single();
+    if (error) throw new Error(error.message);
+    return mapBookFromDb(data);
+  }
+
+  async deleteBook(id) {
+    const book = await this.getBook(id);
+    if (!book) return false;
+    await this.removeStorageFiles([book.storagePath, book.coverPath]);
+    const { error } = await this.client.from('shelfdrop_books').delete().eq('id', id);
+    if (error) throw new Error(error.message);
+    return true;
+  }
+
+  async clearHistory() {
+    const { data } = await this.client
+      .from('shelfdrop_books')
+      .delete()
+      .eq('file_deleted', true)
+      .select('id');
+    return data?.length || 0;
+  }
+}
+
+class InMemoryBookStore {
+  constructor() {
+    this.settings = {
+      opdsPasscode: '',
+      autoDeleteAfterTransfer: true,
+      autoDeleteDelaySeconds: config.autoDeleteSeconds
+    };
+    this.books = new Map();
+    this.files = new Map();
+  }
+
+  isConfigured() {
+    return false;
+  }
+
+  createId() {
+    return crypto.randomUUID();
+  }
+
+  async getSettings() {
+    const envAuthActive = Boolean(config.opdsPass || config.opdsUser);
+    return {
+      ...this.settings,
+      envAuthActive,
+      authEnabled: envAuthActive || Boolean(this.settings.opdsPasscode)
+    };
+  }
+
+  async updateSettings(patch) {
+    if (typeof patch.opdsPasscode === 'string') {
+      this.settings.opdsPasscode = patch.opdsPasscode.trim().slice(0, 64);
+    }
+    if (typeof patch.autoDeleteAfterTransfer === 'boolean') {
+      this.settings.autoDeleteAfterTransfer = patch.autoDeleteAfterTransfer;
+    }
+    if (typeof patch.autoDeleteDelaySeconds === 'number' && Number.isFinite(patch.autoDeleteDelaySeconds)) {
+      this.settings.autoDeleteDelaySeconds = Math.max(0, Math.min(3600, Math.round(patch.autoDeleteDelaySeconds)));
+    }
+    return this.getSettings();
+  }
+
+  async sweepExpired() {
+    const now = Date.now();
+    for (const [id, b] of this.books.entries()) {
+      if (!b.fileDeleted && b.deleteAfter && new Date(b.deleteAfter).getTime() <= now) {
+        this.files.delete(b.storagePath);
+        this.files.delete(b.coverPath);
+        b.fileDeleted = true;
+        b.storagePath = '';
+        b.coverPath = '';
+        b.deletedAt = new Date().toISOString();
+        b.updatedAt = b.deletedAt;
+      }
+    }
+  }
+
+  async listBooks() {
+    await this.sweepExpired();
+    return [...this.books.values()].sort(
+      (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+    );
+  }
+
+  async listAvailableBooks() {
+    await this.sweepExpired();
+    return [...this.books.values()]
+      .filter((b) => !b.fileDeleted && (b.status === 'queued' || b.status === 'delivered'))
+      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+  }
+
+  async getBook(id) {
+    return this.books.get(id) || null;
+  }
+
+  async createBook(book) {
     const now = new Date().toISOString();
     const record = {
-      createdAt: now,
-      updatedAt: now,
+      id: book.id || this.createId(),
+      status: 'queued',
+      originalFilename: book.originalFilename || 'book.epub',
+      originalExt: book.originalExt || 'EPUB',
+      converted: Boolean(book.converted),
+      fileExt: book.fileExt || 'epub',
+      mimeType: book.mimeType || 'application/epub+zip',
+      storagePath: book.storagePath || '',
+      coverPath: book.coverPath || '',
+      coverMime: book.coverMime || '',
+      fileSize: Number(book.fileSize || 0),
+      title: book.title || 'Untitled Book',
+      authors: book.authors || '',
+      comments: book.comments || '',
+      publisher: book.publisher || '',
+      publishedDate: book.publishedDate || '',
+      language: book.language || '',
+      tags: book.tags || '',
+      isbn: book.isbn || '',
+      series: book.series || '',
+      seriesIndex: book.seriesIndex || '',
       downloadCount: 0,
       fileDeleted: false,
-      ...book
+      createdAt: now,
+      updatedAt: now,
+      deliveredAt: null,
+      deleteAfter: null,
+      deletedAt: null
     };
-    this.state.books.unshift(record);
-    await this.persist();
+    this.books.set(record.id, record);
     return record;
   }
 
   async updateBook(id, patch) {
-    const idx = this.state.books.findIndex((b) => b.id === id);
-    if (idx === -1) return null;
-    this.state.books[idx] = {
-      ...this.state.books[idx],
-      ...patch,
-      updatedAt: new Date().toISOString()
-    };
-    await this.persist();
-    return this.state.books[idx];
+    const existing = this.books.get(id);
+    if (!existing) return null;
+    Object.assign(existing, patch, { updatedAt: new Date().toISOString() });
+    return existing;
   }
 
-  async safeUnlink(filePath) {
-    if (!filePath) return;
-    try {
-      await fsp.unlink(filePath);
-    } catch {
-      // ignore missing file
-    }
+  putMemoryFile(pathKey, buffer, contentType) {
+    this.files.set(pathKey, { buffer, contentType });
   }
 
-  async purgeBookFiles(id, { removeRecord = false } = {}) {
-    const book = this.getBook(id);
-    if (!book) return false;
-
-    const existingTimer = this.cleanupTimers.get(id);
-    if (existingTimer) {
-      clearTimeout(existingTimer);
-      this.cleanupTimers.delete(id);
-    }
-
-    await this.safeUnlink(book.rawPath);
-    await this.safeUnlink(book.epubPath);
-    await this.safeUnlink(book.coverPath);
-
-    if (removeRecord) {
-      this.state.books = this.state.books.filter((b) => b.id !== id);
-      await this.persist();
-    } else {
-      await this.updateBook(id, {
-        rawPath: '',
-        epubPath: '',
-        coverPath: '',
-        fileDeleted: true,
-        status: book.status === 'delivered' ? 'delivered' : 'deleted',
-        deletedAt: new Date().toISOString()
-      });
-    }
-    return true;
+  getMemoryFile(pathKey) {
+    return this.files.get(pathKey) || null;
   }
 
   async markDelivered(id) {
-    const book = this.getBook(id);
-    if (!book) return null;
+    const b = this.books.get(id);
+    if (!b || b.fileDeleted) return b;
+    const now = Date.now();
+    b.status = 'delivered';
+    b.deliveredAt = new Date(now).toISOString();
+    b.downloadCount = (b.downloadCount || 0) + 1;
+    b.updatedAt = b.deliveredAt;
 
-    const now = new Date().toISOString();
-    const settings = this.state.settings;
-    const delaySec = settings.autoDeleteAfterTransfer ? settings.autoDeleteDelaySeconds : 0;
-    const deleteScheduledAt = settings.autoDeleteAfterTransfer
-      ? new Date(Date.now() + delaySec * 1000).toISOString()
-      : null;
-
-    const updated = await this.updateBook(id, {
-      status: 'delivered',
-      deliveredAt: now,
-      downloadCount: (book.downloadCount || 0) + 1,
-      deleteScheduledAt
-    });
-
-    if (settings.autoDeleteAfterTransfer) {
-      this.scheduleAutoDelete(id, delaySec * 1000);
+    if (this.settings.autoDeleteAfterTransfer) {
+      if (this.settings.autoDeleteDelaySeconds === 0) {
+        this.files.delete(b.storagePath);
+        this.files.delete(b.coverPath);
+        b.fileDeleted = true;
+        b.storagePath = '';
+        b.coverPath = '';
+        b.deletedAt = b.deliveredAt;
+        b.deleteAfter = b.deliveredAt;
+      } else {
+        b.deleteAfter = new Date(now + this.settings.autoDeleteDelaySeconds * 1000).toISOString();
+      }
     }
-
-    return updated;
+    return b;
   }
 
-  scheduleAutoDelete(id, delayMs) {
-    const existing = this.cleanupTimers.get(id);
-    if (existing) clearTimeout(existing);
-
-    const timer = setTimeout(() => {
-      this.cleanupTimers.delete(id);
-      this.purgeBookFiles(id, { removeRecord: false }).catch(() => {});
-    }, delayMs);
-
-    if (typeof timer.unref === 'function') timer.unref();
-    this.cleanupTimers.set(id, timer);
+  async deleteBook(id) {
+    const b = this.books.get(id);
+    if (!b) return false;
+    this.files.delete(b.storagePath);
+    this.files.delete(b.coverPath);
+    this.books.delete(id);
+    return true;
   }
 
   async clearHistory() {
-    const toRemove = this.state.books.filter((b) => b.fileDeleted || b.status === 'deleted');
-    for (const b of toRemove) {
-      await this.purgeBookFiles(b.id, { removeRecord: true });
-    }
-    return toRemove.length;
-  }
-
-  async runSweep() {
-    const now = Date.now();
-    const draftCutoff = now - config.draftTtlMinutes * 60 * 1000;
-    const queuedCutoff = now - config.queuedTtlHours * 3600 * 1000;
-    const historyCutoff = now - 24 * 3600 * 1000;
-
-    for (const book of [...this.state.books]) {
-      const updatedMs = new Date(book.updatedAt).getTime();
-
-      if (book.status === 'draft' && updatedMs < draftCutoff) {
-        await this.purgeBookFiles(book.id, { removeRecord: true });
-        continue;
-      }
-
-      if (book.status === 'delivered' && !book.fileDeleted && book.deleteScheduledAt) {
-        if (new Date(book.deleteScheduledAt).getTime() <= now) {
-          await this.purgeBookFiles(book.id, { removeRecord: false });
-          continue;
-        }
-      }
-
-      if (book.status === 'queued' && updatedMs < queuedCutoff) {
-        await this.purgeBookFiles(book.id, { removeRecord: false });
-        continue;
-      }
-
-      if (book.fileDeleted && book.deletedAt && new Date(book.deletedAt).getTime() < historyCutoff) {
-        await this.purgeBookFiles(book.id, { removeRecord: true });
+    let count = 0;
+    for (const [id, b] of this.books.entries()) {
+      if (b.fileDeleted) {
+        this.books.delete(id);
+        count++;
       }
     }
-  }
-
-  startSweeper() {
-    if (this.sweepInterval) return;
-    // Re-arm any pending auto-deletes after restart
-    for (const book of this.state.books) {
-      if (book.status === 'delivered' && !book.fileDeleted && book.deleteScheduledAt) {
-        const remaining = Math.max(1000, new Date(book.deleteScheduledAt).getTime() - Date.now());
-        this.scheduleAutoDelete(book.id, remaining);
-      }
-    }
-    this.sweepInterval = setInterval(() => {
-      this.runSweep().catch(() => {});
-    }, 60 * 1000);
-    if (typeof this.sweepInterval.unref === 'function') this.sweepInterval.unref();
+    return count;
   }
 }
 
-export const store = new BookStore();
+export const store = config.supabaseServiceKey
+  ? new SupabaseBookStore()
+  : new InMemoryBookStore();

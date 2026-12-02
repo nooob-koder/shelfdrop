@@ -63,7 +63,7 @@
     <main class="main-content">
       <section class="upload-section">
         <label id="drop-zone" class="drop-zone" for="file-input" tabindex="0">
-          <input id="file-input" type="file" accept=".epub,.mobi,.azw,.azw3,.fb2,.txt" class="sr-only" />
+          <input id="file-input" type="file" accept=".epub,.mobi,.azw,.azw3" class="sr-only" />
           <div id="drop-idle" class="drop-inner">
             <div class="drop-icon">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -73,7 +73,7 @@
               </svg>
             </div>
             <h2>Drop or choose an ebook</h2>
-            <p>Supports <strong>EPUB</strong>, <strong>MOBI</strong>, AZW3 &amp; FB2. Auto-converts to EPUB and fetches covers.</p>
+            <p>Best with <strong>EPUB</strong> (also reads &amp; converts standard <strong>MOBI</strong>). Fetches cover art automatically.</p>
             <span class="cta-chip">Choose File</span>
           </div>
           <div id="drop-busy" class="drop-inner hidden">
@@ -290,7 +290,8 @@
         <div class="field-group">
           <label class="field-label" for="setting-delay">Cleanup grace window</label>
           <select id="setting-delay">
-            <option value="15">15 seconds (fast cleanup)</option>
+            <option value="0">Immediately after download</option>
+            <option value="15">15 seconds</option>
             <option value="60">60 seconds (recommended)</option>
             <option value="180">3 minutes</option>
           </select>
@@ -311,6 +312,7 @@
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
+  <script src="/vendor/jszip.min.js"></script>
   <script type="module" src="/app.js"></script>
 </body>
 </html>

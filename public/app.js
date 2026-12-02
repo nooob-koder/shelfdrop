@@ -1,3 +1,10 @@
+import {
+  parseAndConvertMobi,
+  parseEpub,
+  parseFilenameFallback,
+  updateEpub
+} from '/ebook.js';
+
 const els = {
   btnInstall: document.getElementById('btn-install'),
   btnConnect: document.getElementById('btn-connect'),
@@ -60,11 +67,13 @@ const els = {
 const state = {
   books: [],
   health: null,
-  activeDraft: null,
+  activeDraft: null, // either local draft or existing queued book being edited
   selectedCoverUrl: '',
+  customCoverData: null, // { bytes: Uint8Array, mime: string, previewUrl: string }
   removeCover: false,
   deferredPrompt: null,
-  toastTimer: null
+  toastTimer: null,
+  previewObjectUrl: ''
 };
 
 function showToast(msg) {
@@ -73,7 +82,7 @@ function showToast(msg) {
   clearTimeout(state.toastTimer);
   state.toastTimer = setTimeout(() => {
     els.toast.classList.add('hidden');
-  }, 3200);
+  }, 3400);
 }
 
 function formatBytes(bytes) {
@@ -91,7 +100,7 @@ async function apiJson(url, options = {}) {
   return data;
 }
 
-function setUploading(busy, title = 'Preparing your book…', sub = 'Converting & looking up cover art') {
+function setBusy(busy, title = 'Preparing your book…', sub = 'Reading metadata & searching covers') {
   els.dropIdle.classList.toggle('hidden', busy);
   els.dropBusy.classList.toggle('hidden', !busy);
   els.uploadStatusTitle.textContent = title;
@@ -111,12 +120,44 @@ function setPreviewCover(url) {
   }
 }
 
+function revokePreviewObjectUrl() {
+  if (state.previewObjectUrl) {
+    URL.revokeObjectURL(state.previewObjectUrl);
+    state.previewObjectUrl = '';
+  }
+}
+
+async function normalizeCoverToJpeg(bytes, mime) {
+  try {
+    const blob = new Blob([bytes], { type: mime || 'image/jpeg' });
+    const bitmap = await createImageBitmap(blob);
+    const maxW = 1200;
+    const scale = bitmap.width > maxW ? maxW / bitmap.width : 1;
+    const w = Math.max(1, Math.round(bitmap.width * scale));
+    const h = Math.max(1, Math.round(bitmap.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(bitmap, 0, 0, w, h);
+    bitmap.close();
+    const outBlob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.88));
+    if (!outBlob) return { bytes, mime };
+    return {
+      bytes: new Uint8Array(await outBlob.arrayBuffer()),
+      mime: 'image/jpeg'
+    };
+  } catch {
+    return { bytes, mime: mime || 'image/jpeg' };
+  }
+}
+
 function renderSuggestions(items) {
   els.suggestionsStrip.replaceChildren();
   if (!items || items.length === 0) {
     const empty = document.createElement('p');
     empty.className = 'muted-small';
-    empty.textContent = 'No online cover matches found. Try editing the search above or upload your own cover.';
+    empty.textContent = 'No online cover matches found. Edit the search above or upload your own image.';
     els.suggestionsStrip.appendChild(empty);
     return;
   }
@@ -171,45 +212,53 @@ function renderSuggestions(items) {
 
       if (item.coverUrl) {
         state.selectedCoverUrl = item.coverUrl;
+        state.customCoverData = null;
         state.removeCover = false;
         setPreviewCover(item.coverUrl);
       }
-      showToast(`Applied info from ${item.source}`);
+      showToast(`Applied details from ${item.source}`);
     });
 
     els.suggestionsStrip.appendChild(card);
   }
 }
 
-function openReviewModal(book) {
-  state.activeDraft = book;
+function openReviewModal(draft) {
+  revokePreviewObjectUrl();
+  state.activeDraft = draft;
   state.selectedCoverUrl = '';
+  state.customCoverData = null;
   state.removeCover = false;
 
-  els.reviewTitle.textContent = book.status === 'draft' ? 'Review & Pick Cover' : 'Edit Queued Book';
-  const parts = [book.originalFilename];
-  if (book.converted) parts.push(`${book.originalExt} → EPUB`);
-  if (book.epubSize) parts.push(formatBytes(book.epubSize));
+  const isLocalDraft = Boolean(draft.isLocalDraft);
+  els.reviewTitle.textContent = isLocalDraft ? 'Review & Pick Cover' : 'Edit Queued Book';
+
+  const parts = [draft.originalFilename];
+  if (draft.converted) parts.push(`${draft.originalExt} → EPUB`);
+  if (draft.fileSize) parts.push(formatBytes(draft.fileSize));
   els.reviewSubtitle.textContent = parts.filter(Boolean).join(' · ');
 
-  els.fieldTitle.value = book.title || '';
-  els.fieldAuthors.value = book.authors || '';
-  els.fieldPublisher.value = book.publisher || '';
-  els.fieldDate.value = book.publishedDate || '';
-  els.fieldSeries.value = book.series || '';
-  els.fieldSeriesIdx.value = book.seriesIndex || '';
-  els.fieldIsbn.value = book.isbn || '';
-  els.fieldTags.value = book.tags || '';
-  els.fieldComments.value = book.comments || '';
+  els.fieldTitle.value = draft.title || '';
+  els.fieldAuthors.value = draft.authors || '';
+  els.fieldPublisher.value = draft.publisher || '';
+  els.fieldDate.value = draft.publishedDate || '';
+  els.fieldSeries.value = draft.series || '';
+  els.fieldSeriesIdx.value = draft.seriesIndex || '';
+  els.fieldIsbn.value = draft.isbn || '';
+  els.fieldTags.value = draft.tags || '';
+  els.fieldComments.value = draft.comments || '';
 
-  els.metaSearchInput.value = [book.title, book.authors].filter(Boolean).join(' ');
-  els.btnDiscardDraft.textContent = book.status === 'draft' ? 'Discard' : 'Close';
-  els.btnFinalize.textContent = book.status === 'draft' ? 'Queue for Kindle' : 'Update Book';
+  els.metaSearchInput.value = [draft.title, draft.authors].filter(Boolean).join(' ');
+  els.btnDiscardDraft.textContent = isLocalDraft ? 'Cancel' : 'Close';
+  els.btnFinalize.textContent = isLocalDraft ? 'Queue for Kindle' : 'Save Changes';
 
-  // Auto-select best cover suggestion if book doesn't already have an embedded cover
-  const suggestions = book.suggestions || [];
-  if (book.hasCover && book.coverUrl) {
-    setPreviewCover(book.coverUrl);
+  const suggestions = draft.suggestions || [];
+  if (draft.embeddedCoverBytes) {
+    const blob = new Blob([draft.embeddedCoverBytes], { type: draft.embeddedCoverMime || 'image/jpeg' });
+    state.previewObjectUrl = URL.createObjectURL(blob);
+    setPreviewCover(state.previewObjectUrl);
+  } else if (draft.hasCover && draft.coverUrl) {
+    setPreviewCover(draft.coverUrl);
   } else {
     const firstWithCover = suggestions.find((s) => s.coverUrl);
     if (firstWithCover) {
@@ -233,6 +282,7 @@ function openReviewModal(book) {
 
 function closeReviewModal() {
   els.reviewModal.classList.add('hidden');
+  revokePreviewObjectUrl();
   state.activeDraft = null;
 }
 
@@ -249,20 +299,91 @@ async function runMetadataSearch(query) {
   }
 }
 
-async function handleFileUpload(file) {
+async function handleFileSelected(file) {
   if (!file) return;
-  setUploading(true, 'Uploading & converting…', file.name);
+  const filename = file.name || 'book.epub';
+  const ext = filename.includes('.') ? filename.slice(filename.lastIndexOf('.')).toLowerCase() : '';
+  const allowed = new Set(['.epub', '.mobi', '.azw', '.azw3']);
+
+  if (!allowed.has(ext)) {
+    showToast('Please select an EPUB or MOBI/AZW3 file.');
+    return;
+  }
+
+  setBusy(true, 'Reading ebook…', filename);
   try {
-    const form = new FormData();
-    form.append('file', file);
-    const data = await apiJson('/api/upload', { method: 'POST', body: form });
-    openReviewModal(data.book);
-    await refreshBooks();
+    const buffer = await file.arrayBuffer();
+    let parsed;
+    let fileExt = 'epub';
+    let converted = false;
+    let workingBytes = new Uint8Array(buffer);
+
+    if (ext === '.epub') {
+      parsed = await parseEpub(buffer, filename);
+    } else {
+      setBusy(true, 'Converting MOBI → EPUB…', filename);
+      const mobiRes = await parseAndConvertMobi(buffer, filename);
+      if (mobiRes.passthroughMobi) {
+        fileExt = 'mobi';
+        parsed = {
+          metadata: mobiRes.metadata,
+          coverBytes: mobiRes.coverBytes,
+          coverMime: mobiRes.coverMime
+        };
+      } else {
+        converted = true;
+        workingBytes = mobiRes.epubBytes;
+        parsed = {
+          metadata: mobiRes.metadata,
+          coverBytes: mobiRes.coverBytes,
+          coverMime: mobiRes.coverMime
+        };
+      }
+    }
+
+    setBusy(true, 'Searching book covers…', parsed.metadata.title || filename);
+    const searchParams = new URLSearchParams({
+      title: parsed.metadata.title || '',
+      author: parsed.metadata.authors || '',
+      isbn: parsed.metadata.isbn || ''
+    });
+    const searchRes = await apiJson(`/api/metadata/search?${searchParams.toString()}`).catch(() => ({
+      results: []
+    }));
+
+    openReviewModal({
+      isLocalDraft: true,
+      originalFilename: filename,
+      originalExt: ext.replace('.', '').toUpperCase(),
+      converted,
+      fileExt,
+      mimeType: fileExt === 'mobi' ? 'application/x-mobipocket-ebook' : 'application/epub+zip',
+      workingBytes,
+      fileSize: workingBytes.byteLength,
+      embeddedCoverBytes: parsed.coverBytes,
+      embeddedCoverMime: parsed.coverMime,
+      ...parsed.metadata,
+      suggestions: searchRes.results || []
+    });
   } catch (err) {
-    showToast(err.message);
+    showToast(err.message || 'Could not read ebook');
   } finally {
-    setUploading(false);
+    setBusy(false);
     els.fileInput.value = '';
+  }
+}
+
+async function uploadToSignedUrl(signedUrl, bytes, contentType) {
+  const res = await fetch(signedUrl, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': contentType
+    },
+    body: bytes
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    throw new Error(`Storage upload failed (${res.status}) ${text}`.trim());
   }
 }
 
@@ -331,8 +452,8 @@ function renderBooks() {
     } else if (book.status === 'delivered' && !book.fileDeleted) {
       statusBadge.className = 'badge badge-delivered';
       let label = 'Delivered ✓';
-      if (book.deleteScheduledAt) {
-        const secs = Math.max(0, Math.ceil((new Date(book.deleteScheduledAt).getTime() - Date.now()) / 1000));
+      if (book.deleteAfter) {
+        const secs = Math.max(0, Math.ceil((new Date(book.deleteAfter).getTime() - Date.now()) / 1000));
         label = secs > 0 ? `Delivered ✓ · Cleaning in ${secs}s` : 'Delivered ✓ · Cleaning…';
       }
       statusBadge.textContent = label;
@@ -349,10 +470,10 @@ function renderBooks() {
       metaRow.appendChild(convBadge);
     }
 
-    if (book.epubSize && !book.fileDeleted) {
+    if (book.fileSize && !book.fileDeleted) {
       const sizeBadge = document.createElement('span');
       sizeBadge.className = 'badge';
-      sizeBadge.textContent = formatBytes(book.epubSize);
+      sizeBadge.textContent = formatBytes(book.fileSize);
       metaRow.appendChild(sizeBadge);
     }
 
@@ -365,7 +486,7 @@ function renderBooks() {
       const editBtn = document.createElement('button');
       editBtn.type = 'button';
       editBtn.className = 'mini-btn';
-      editBtn.title = 'Edit cover & metadata';
+      editBtn.title = 'Edit metadata & cover';
       editBtn.appendChild(
         createActionIcon('<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>')
       );
@@ -412,9 +533,9 @@ async function loadHealth() {
     state.health = data;
     els.opdsUrlText.textContent = data.opdsUrl;
 
-    if (data.calibre && !data.calibre.available) {
+    if (!data.supabaseConfigured) {
       els.calibreWarning.textContent =
-        'Calibre CLI (ebook-convert) was not detected on this host. MOBI conversion & EPUB metadata embedding require Calibre.';
+        'Supabase service key is not configured yet (running in temporary memory mode).';
       els.calibreWarning.classList.remove('hidden');
     } else {
       els.calibreWarning.classList.add('hidden');
@@ -422,7 +543,7 @@ async function loadHealth() {
 
     const s = data.settings || {};
     els.settingAutodelete.checked = s.autoDeleteAfterTransfer !== false;
-    els.settingDelay.value = String(s.autoDeleteDelaySeconds || 60);
+    els.settingDelay.value = String(s.autoDeleteDelaySeconds ?? 60);
     els.settingPasscode.value = s.opdsPasscode || '';
     if (s.envAuthActive) {
       els.settingPasscode.disabled = true;
@@ -437,10 +558,37 @@ async function loadHealth() {
   }
 }
 
+// Share-target IndexedDB retrieval
+function openShareDb() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open('shelfdrop-share', 1);
+    req.onupgradeneeded = () => {
+      req.result.createObjectStore('shared');
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function popPendingSharedFile() {
+  const db = await openShareDb();
+  const item = await new Promise((resolve, reject) => {
+    const tx = db.transaction('shared', 'readwrite');
+    const store = tx.objectStore('shared');
+    const getReq = store.get('pending');
+    getReq.onsuccess = () => {
+      store.delete('pending');
+      resolve(getReq.result || null);
+    };
+    getReq.onerror = () => reject(getReq.error);
+  });
+  return item?.file || null;
+}
+
 // Event Listeners
 els.fileInput.addEventListener('change', (e) => {
   const file = e.target.files?.[0];
-  if (file) handleFileUpload(file);
+  if (file) handleFileSelected(file);
 });
 
 els.dropZone.addEventListener('dragover', (e) => {
@@ -456,7 +604,7 @@ els.dropZone.addEventListener('drop', (e) => {
   e.preventDefault();
   els.dropZone.classList.remove('dragover');
   const file = e.dataTransfer?.files?.[0];
-  if (file) handleFileUpload(file);
+  if (file) handleFileSelected(file);
 });
 
 els.btnMetaSearch.addEventListener('click', () => {
@@ -474,19 +622,17 @@ els.customCoverInput.addEventListener('change', async (e) => {
   const file = e.target.files?.[0];
   if (!file || !state.activeDraft) return;
   try {
-    const form = new FormData();
-    form.append('cover', file);
-    const data = await apiJson(`/api/books/${state.activeDraft.id}/cover`, {
-      method: 'POST',
-      body: form
-    });
+    const rawBytes = new Uint8Array(await file.arrayBuffer());
+    const normalized = await normalizeCoverToJpeg(rawBytes, file.type);
+    revokePreviewObjectUrl();
+    state.previewObjectUrl = URL.createObjectURL(new Blob([normalized.bytes], { type: normalized.mime }));
+    state.customCoverData = normalized;
     state.selectedCoverUrl = '';
     state.removeCover = false;
-    state.activeDraft = data.book;
-    setPreviewCover(data.book.coverUrl);
-    showToast('Custom cover uploaded');
-  } catch (err) {
-    showToast(err.message);
+    setPreviewCover(state.previewObjectUrl);
+    showToast('Custom cover selected');
+  } catch {
+    showToast('Could not read image');
   } finally {
     els.customCoverInput.value = '';
   }
@@ -494,6 +640,7 @@ els.customCoverInput.addEventListener('change', async (e) => {
 
 els.btnRemoveCover.addEventListener('click', () => {
   state.selectedCoverUrl = '';
+  state.customCoverData = null;
   state.removeCover = true;
   setPreviewCover('');
   for (const el of els.suggestionsStrip.querySelectorAll('.suggestion-card')) {
@@ -503,51 +650,138 @@ els.btnRemoveCover.addEventListener('click', () => {
 
 els.reviewForm.addEventListener('submit', async (e) => {
   e.preventDefault();
-  if (!state.activeDraft) return;
+  const draft = state.activeDraft;
+  if (!draft) return;
 
   els.btnFinalize.disabled = true;
-  els.btnFinalize.textContent = 'Embedding metadata…';
+  els.btnFinalize.textContent = 'Preparing & uploading…';
 
   try {
-    await apiJson(`/api/books/${state.activeDraft.id}/finalize`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        title: els.fieldTitle.value,
-        authors: els.fieldAuthors.value,
-        publisher: els.fieldPublisher.value,
-        publishedDate: els.fieldDate.value,
-        series: els.fieldSeries.value,
-        seriesIndex: els.fieldSeriesIdx.value,
-        isbn: els.fieldIsbn.value,
-        tags: els.fieldTags.value,
-        comments: els.fieldComments.value,
-        selectedCoverUrl: state.selectedCoverUrl,
-        removeCover: state.removeCover
-      })
-    });
+    const metadata = {
+      title: els.fieldTitle.value.trim() || draft.title || 'Untitled Book',
+      authors: els.fieldAuthors.value.trim(),
+      publisher: els.fieldPublisher.value.trim(),
+      publishedDate: els.fieldDate.value.trim(),
+      series: els.fieldSeries.value.trim(),
+      seriesIndex: els.fieldSeriesIdx.value.trim(),
+      isbn: els.fieldIsbn.value.trim(),
+      tags: els.fieldTags.value.trim(),
+      comments: els.fieldComments.value.trim()
+    };
 
-    closeReviewModal();
-    await refreshBooks();
-    showToast('Ready in your Kindle OPDS queue!');
+    // Resolve cover bytes if a remote cover URL or custom image was chosen
+    let finalCover = null; // undefined = keep existing, null = none, { bytes, mime } = new cover
+    if (state.customCoverData) {
+      finalCover = state.customCoverData;
+    } else if (state.selectedCoverUrl) {
+      const coverRes = await fetch(`/api/fetch-cover?url=${encodeURIComponent(state.selectedCoverUrl)}`);
+      if (!coverRes.ok) throw new Error('Could not fetch selected cover image');
+      const rawBytes = new Uint8Array(await coverRes.arrayBuffer());
+      const mime = coverRes.headers.get('content-type') || 'image/jpeg';
+      finalCover = await normalizeCoverToJpeg(rawBytes, mime);
+    } else if (state.removeCover) {
+      finalCover = { removed: true };
+    } else if (draft.embeddedCoverBytes) {
+      finalCover = {
+        bytes: draft.embeddedCoverBytes,
+        mime: draft.embeddedCoverMime || 'image/jpeg'
+      };
+    }
+
+    if (draft.isLocalDraft) {
+      let uploadBytes = draft.workingBytes;
+      if (draft.fileExt === 'epub') {
+        const coverAction =
+          finalCover?.removed ? null : finalCover?.bytes ? finalCover : undefined;
+        uploadBytes = await updateEpub(draft.workingBytes.buffer, metadata, coverAction);
+      }
+
+      const coverExt = finalCover?.bytes
+        ? finalCover.mime === 'image/png'
+          ? 'png'
+          : 'jpg'
+        : '';
+
+      const prep = await apiJson('/api/books/prepare', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fileExt: draft.fileExt,
+          coverExt
+        })
+      });
+
+      await uploadToSignedUrl(prep.fileUpload.signedUrl, uploadBytes, draft.mimeType);
+
+      if (prep.coverUpload && finalCover?.bytes) {
+        await uploadToSignedUrl(prep.coverUpload.signedUrl, finalCover.bytes, finalCover.mime);
+      }
+
+      await apiJson('/api/books/commit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: prep.bookId,
+          originalFilename: draft.originalFilename,
+          originalExt: draft.originalExt,
+          converted: draft.converted,
+          fileExt: draft.fileExt,
+          mimeType: draft.mimeType,
+          storagePath: prep.fileUpload.path,
+          coverPath: prep.coverUpload && finalCover?.bytes ? prep.coverUpload.path : '',
+          coverMime: finalCover?.bytes ? finalCover.mime : '',
+          fileSize: uploadBytes.byteLength,
+          ...metadata
+        })
+      });
+
+      closeReviewModal();
+      await refreshBooks();
+      showToast('Ready in your Kindle OPDS queue!');
+    } else {
+      // Editing already-queued book metadata/cover
+      const patch = { ...metadata };
+      if (finalCover?.removed) {
+        patch.replaceCoverPath = '__clear__';
+        patch.coverPath = '';
+        patch.coverMime = '';
+      } else if (finalCover?.bytes) {
+        const coverExt = finalCover.mime === 'image/png' ? 'png' : 'jpg';
+        const prep = await apiJson('/api/books/prepare', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            bookId: `${draft.id}-${Date.now()}`,
+            fileExt: draft.fileExt,
+            coverExt
+          })
+        });
+        await uploadToSignedUrl(prep.coverUpload.signedUrl, finalCover.bytes, finalCover.mime);
+        patch.replaceCoverPath = prep.coverUpload.path;
+        patch.coverPath = prep.coverUpload.path;
+        patch.coverMime = finalCover.mime;
+      }
+
+      await apiJson(`/api/books/${draft.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch)
+      });
+
+      closeReviewModal();
+      await refreshBooks();
+      showToast('Book updated');
+    }
   } catch (err) {
     showToast(err.message);
   } finally {
     els.btnFinalize.disabled = false;
-    els.btnFinalize.textContent = 'Queue for Kindle';
+    els.btnFinalize.textContent = draft.isLocalDraft ? 'Queue for Kindle' : 'Save Changes';
   }
 });
 
 els.btnCloseReview.addEventListener('click', closeReviewModal);
-
-els.btnDiscardDraft.addEventListener('click', async () => {
-  const draft = state.activeDraft;
-  closeReviewModal();
-  if (draft && draft.status === 'draft') {
-    await apiJson(`/api/books/${draft.id}`, { method: 'DELETE' }).catch(() => {});
-    await refreshBooks();
-  }
-});
+els.btnDiscardDraft.addEventListener('click', closeReviewModal);
 
 els.btnClearHistory.addEventListener('click', async () => {
   await apiJson('/api/books/clear-history', { method: 'POST' });
@@ -603,7 +837,6 @@ els.settingsForm.addEventListener('submit', async (e) => {
   }
 });
 
-// Close modals when tapping backdrop
 for (const backdrop of [els.reviewModal, els.connectModal, els.settingsModal]) {
   backdrop.addEventListener('click', (e) => {
     if (e.target === backdrop) {
@@ -612,7 +845,6 @@ for (const backdrop of [els.reviewModal, els.connectModal, els.settingsModal]) {
   });
 }
 
-// PWA Install prompt
 window.addEventListener('beforeinstallprompt', (e) => {
   e.preventDefault();
   state.deferredPrompt = e;
@@ -631,35 +863,33 @@ if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').catch(() => {});
 }
 
-// Boot
 async function init() {
   await Promise.all([loadHealth(), refreshBooks()]);
 
   const params = new URLSearchParams(window.location.search);
-  const draftId = params.get('draft');
+  const shared = params.get('shared');
   const errParam = params.get('error');
 
-  if (draftId) {
+  if (shared) {
     window.history.replaceState({}, '', '/');
     try {
-      const data = await apiJson(`/api/books/${encodeURIComponent(draftId)}`);
-      if (data.book) openReviewModal(data.book);
+      const file = await popPendingSharedFile();
+      if (file) await handleFileSelected(file);
     } catch {
-      showToast('Could not open shared book');
+      showToast('Could not open shared file');
     }
   } else if (errParam) {
     window.history.replaceState({}, '', '/');
     showToast(errParam);
   }
 
-  // Keep queue countdowns & KOReader delivery status live
   setInterval(() => {
     const hasPending = state.books.some((b) => !b.fileDeleted && (b.status === 'queued' || b.status === 'delivered'));
     if (hasPending) refreshBooks();
   }, 5000);
 
   setInterval(() => {
-    const hasCountdown = state.books.some((b) => b.status === 'delivered' && !b.fileDeleted && b.deleteScheduledAt);
+    const hasCountdown = state.books.some((b) => b.status === 'delivered' && !b.fileDeleted && b.deleteAfter);
     if (hasCountdown) renderBooks();
   }, 1000);
 }

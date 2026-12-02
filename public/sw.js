@@ -1,12 +1,38 @@
-const CACHE_NAME = 'shelfdrop-shell-v1';
+const CACHE_NAME = 'shelfdrop-shell-v2';
 const SHELL_ASSETS = [
   '/',
   '/styles.css',
   '/app.js',
+  '/ebook.js',
+  '/vendor/jszip.min.js',
   '/manifest.webmanifest',
   '/icons/icon-192.png',
   '/icons/icon-512.png'
 ];
+
+function openShareDb() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open('shelfdrop-share', 1);
+    req.onupgradeneeded = () => {
+      req.result.createObjectStore('shared');
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function saveSharedFile(file) {
+  const db = await openShareDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('shared', 'readwrite');
+    tx.objectStore('shared').put(
+      { name: file.name || 'shared-book.epub', type: file.type || '', file },
+      'pending'
+    );
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -26,11 +52,31 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
+
+  if (event.request.method === 'POST' && url.pathname === '/share-target') {
+    event.respondWith(
+      (async () => {
+        try {
+          const formData = await event.request.formData();
+          const file = formData.get('file');
+          if (file) {
+            await saveSharedFile(file);
+            return Response.redirect('/?shared=1', 303);
+          }
+        } catch {
+          // fallback redirect
+        }
+        return Response.redirect('/?error=Could+not+read+shared+file', 303);
+      })()
+    );
+    return;
+  }
+
   if (
     event.request.method !== 'GET' ||
     url.pathname.startsWith('/api/') ||
     url.pathname.startsWith('/opds') ||
-    url.pathname.startsWith('/share-target')
+    url.origin !== self.location.origin
   ) {
     return;
   }
@@ -38,7 +84,7 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     fetch(event.request)
       .then((res) => {
-        if (res.ok && url.origin === self.location.origin) {
+        if (res.ok) {
           const copy = res.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy)).catch(() => {});
         }

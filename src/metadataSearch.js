@@ -1,13 +1,38 @@
-import fs from 'node:fs/promises';
-
 const FETCH_TIMEOUT_MS = 8000;
-const MAX_COVER_BYTES = 10 * 1024 * 1024;
+const MAX_COVER_BYTES = 8 * 1024 * 1024;
 
 function normalizeGoogleCover(url) {
   if (!url) return '';
   return url
     .replace(/^http:\/\//i, 'https://')
     .replace('&edge=curl', '');
+}
+
+function isBlockedHostname(hostname) {
+  const lower = hostname.toLowerCase();
+  if (
+    lower === 'localhost' ||
+    lower === '::1' ||
+    lower.endsWith('.local') ||
+    lower.endsWith('.internal')
+  ) {
+    return true;
+  }
+  const ipv4 = lower.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (ipv4) {
+    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+    if (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168)
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 async function fetchJson(url) {
@@ -17,7 +42,7 @@ async function fetchJson(url) {
     const res = await fetch(url, {
       signal: controller.signal,
       headers: {
-        'User-Agent': 'ShelfDrop/1.0 (KOReader OPDS Helper)'
+        'User-Agent': 'ShelfDrop/2.0 (KOReader OPDS Helper)'
       }
     });
     if (!res.ok) return null;
@@ -103,9 +128,6 @@ async function searchOpenLibrary(query, isbn) {
   });
 }
 
-/**
- * Search Google Books and Open Library in parallel and rank matches with covers first.
- */
 export async function searchBookMetadata({ title = '', author = '', isbn = '', query = '' }) {
   const cleanIsbn = isbn.replace(/[^0-9Xx]/g, '');
   const combinedQuery = query.trim() || [title.trim(), author.trim()].filter(Boolean).join(' ');
@@ -119,7 +141,6 @@ export async function searchBookMetadata({ title = '', author = '', isbn = '', q
     searchOpenLibrary(combinedQuery, cleanIsbn)
   ]);
 
-  // If ISBN returned nothing, retry with title + author
   let merged = [...gbResults, ...olResults];
   if (merged.length === 0 && cleanIsbn && combinedQuery) {
     const [gbFallback, olFallback] = await Promise.all([
@@ -129,7 +150,6 @@ export async function searchBookMetadata({ title = '', author = '', isbn = '', q
     merged = [...gbFallback, ...olFallback];
   }
 
-  // Deduplicate loosely by normalized title+author+source and prefer entries with covers & descriptions
   const seen = new Set();
   const unique = [];
   for (const item of merged) {
@@ -150,18 +170,28 @@ export async function searchBookMetadata({ title = '', author = '', isbn = '', q
 }
 
 /**
- * Download an image from an HTTPS URL and verify it's a valid image within size limits.
+ * Safely proxy a remote cover image to avoid browser CORS restrictions when embedding into EPUB.
  */
-export async function downloadCoverImage(imageUrl, destBasePath) {
+export async function fetchCoverBuffer(imageUrl) {
   let parsedUrl;
   try {
     parsedUrl = new URL(imageUrl);
   } catch {
-    throw new Error('Invalid cover URL');
+    const err = new Error('Invalid cover URL');
+    err.status = 400;
+    throw err;
   }
 
   if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
-    throw new Error('Unsupported cover URL protocol');
+    const err = new Error('Unsupported URL protocol');
+    err.status = 400;
+    throw err;
+  }
+
+  if (isBlockedHostname(parsedUrl.hostname)) {
+    const err = new Error('Blocked hostname');
+    err.status = 400;
+    throw err;
   }
 
   const controller = new AbortController();
@@ -170,28 +200,31 @@ export async function downloadCoverImage(imageUrl, destBasePath) {
     const res = await fetch(parsedUrl.toString(), {
       signal: controller.signal,
       headers: {
-        'User-Agent': 'ShelfDrop/1.0'
+        'User-Agent': 'ShelfDrop/2.0'
       }
     });
 
     if (!res.ok) {
-      throw new Error(`Cover download failed (${res.status})`);
+      const err = new Error(`Cover fetch failed (${res.status})`);
+      err.status = 502;
+      throw err;
     }
 
-    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    const contentType = (res.headers.get('content-type') || '').toLowerCase().split(';')[0];
     if (!contentType.startsWith('image/')) {
-      throw new Error('URL did not return an image');
+      const err = new Error('Remote URL did not return an image');
+      err.status = 400;
+      throw err;
     }
 
-    const arrayBuf = await res.arrayBuffer();
-    if (arrayBuf.byteLength === 0 || arrayBuf.byteLength > MAX_COVER_BYTES) {
-      throw new Error('Cover image is empty or too large');
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.byteLength === 0 || buf.byteLength > MAX_COVER_BYTES) {
+      const err = new Error('Cover image is empty or too large');
+      err.status = 400;
+      throw err;
     }
 
-    const ext = contentType.includes('png') ? '.png' : '.jpg';
-    const outPath = `${destBasePath}${ext}`;
-    await fs.writeFile(outPath, Buffer.from(arrayBuf));
-    return { path: outPath, contentType: ext === '.png' ? 'image/png' : 'image/jpeg' };
+    return { buffer: buf, contentType };
   } finally {
     clearTimeout(timer);
   }

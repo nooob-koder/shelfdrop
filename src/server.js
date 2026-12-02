@@ -1,32 +1,13 @@
-import fs from 'node:fs';
-import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
-import multer from 'multer';
-import {
-  applyMetadataAndCover,
-  checkCalibreAvailable,
-  convertToEpub,
-  extractMetadata
-} from './calibre.js';
-import { config, ensureDataDirs } from './config.js';
-import { downloadCoverImage, searchBookMetadata } from './metadataSearch.js';
+import { config } from './config.js';
+import { fetchCoverBuffer, searchBookMetadata } from './metadataSearch.js';
 import { createOpdsRouter, getRequestBaseUrl } from './opds.js';
 import { store } from './store.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(__dirname, '../public');
-
-ensureDataDirs();
-store.startSweeper();
-
-const upload = multer({
-  dest: path.join(config.dataDir, 'tmp'),
-  limits: {
-    fileSize: config.maxUploadMb * 1024 * 1024
-  }
-});
 
 function toPublicBook(book) {
   const hasCover = Boolean(book.coverPath) && !book.fileDeleted;
@@ -36,6 +17,8 @@ function toPublicBook(book) {
     originalFilename: book.originalFilename,
     originalExt: book.originalExt,
     converted: book.converted,
+    fileExt: book.fileExt,
+    mimeType: book.mimeType,
     title: book.title || '',
     authors: book.authors || '',
     comments: book.comments || '',
@@ -46,97 +29,17 @@ function toPublicBook(book) {
     isbn: book.isbn || '',
     series: book.series || '',
     seriesIndex: book.seriesIndex || '',
-    epubSize: book.epubSize || 0,
+    fileSize: book.fileSize || 0,
     hasCover,
     coverUrl: hasCover ? `/api/books/${book.id}/cover?t=${encodeURIComponent(book.updatedAt)}` : '',
     downloadCount: book.downloadCount || 0,
     fileDeleted: Boolean(book.fileDeleted),
     createdAt: book.createdAt,
     updatedAt: book.updatedAt,
-    queuedAt: book.queuedAt || null,
     deliveredAt: book.deliveredAt || null,
-    deleteScheduledAt: book.deleteScheduledAt || null,
-    deletedAt: book.deletedAt || null,
-    suggestions: book.suggestions || []
+    deleteAfter: book.deleteAfter || null,
+    deletedAt: book.deletedAt || null
   };
-}
-
-function decodeFilename(name) {
-  if (!name) return 'book.epub';
-  if (/[^\u0000-\u00ff]/.test(name)) return name;
-  const decoded = Buffer.from(name, 'latin1').toString('utf8');
-  return decoded.includes('\ufffd') ? name : decoded;
-}
-
-async function processUploadedFile(file) {
-  const originalName = decodeFilename(file.originalname);
-  const ext = path.extname(originalName).toLowerCase();
-
-  if (!config.allowedExtensions.has(ext)) {
-    await store.safeUnlink(file.path);
-    const err = new Error(`Unsupported file type "${ext || 'unknown'}". Please upload EPUB, MOBI, AZW3, FB2, or TXT.`);
-    err.status = 400;
-    throw err;
-  }
-
-  const id = store.createId();
-  const rawPath = path.join(config.dataDir, 'tmp', `${id}${ext}`);
-  await fsp.rename(file.path, rawPath);
-
-  const extractedCoverBase = path.join(config.dataDir, 'covers', `${id}.jpg`);
-  const meta = await extractMetadata(rawPath, extractedCoverBase, originalName);
-  const coverPath = meta.hasCover ? extractedCoverBase : '';
-  const epubPath = path.join(config.dataDir, 'books', `${id}.epub`);
-  const needsConvert = ext !== '.epub';
-
-  try {
-    if (needsConvert) {
-      await convertToEpub(rawPath, epubPath);
-      await store.safeUnlink(rawPath);
-    } else {
-      await fsp.rename(rawPath, epubPath);
-    }
-  } catch (convErr) {
-    await store.safeUnlink(rawPath);
-    await store.safeUnlink(epubPath);
-    await store.safeUnlink(coverPath);
-    const err = new Error(`Conversion failed: ${convErr.message}`);
-    err.status = 500;
-    throw err;
-  }
-
-  const stat = await fsp.stat(epubPath);
-  const suggestions = await searchBookMetadata({
-    title: meta.title,
-    author: meta.authors,
-    isbn: meta.isbn
-  }).catch(() => []);
-
-  const record = await store.addBook({
-    id,
-    status: 'draft',
-    originalFilename: originalName,
-    originalExt: ext.replace('.', '').toUpperCase(),
-    converted: needsConvert,
-    rawPath: '',
-    epubPath,
-    epubSize: stat.size,
-    coverPath,
-    coverMime: coverPath ? 'image/jpeg' : '',
-    title: meta.title,
-    authors: meta.authors,
-    comments: meta.comments,
-    publisher: meta.publisher,
-    publishedDate: meta.publishedDate,
-    language: meta.language,
-    tags: meta.tags,
-    isbn: meta.isbn,
-    series: meta.series,
-    seriesIndex: meta.seriesIndex,
-    suggestions
-  });
-
-  return record;
 }
 
 export function createApp() {
@@ -147,90 +50,213 @@ export function createApp() {
   // OPDS catalog for KOReader
   app.use('/opds', createOpdsRouter());
 
-  // Health & info
-  app.get('/api/health', async (req, res) => {
-    const calibre = await checkCalibreAvailable();
-    const baseUrl = getRequestBaseUrl(req);
-    const settings = store.getSettings();
-    const queuedCount = store.listQueuedBooks().length;
-    res.json({
-      ok: true,
-      calibre,
-      queuedCount,
-      opdsUrl: `${baseUrl}/opds`,
-      settings
-    });
+  app.get('/api/health', async (req, res, next) => {
+    try {
+      const settings = await store.getSettings();
+      const available = await store.listAvailableBooks();
+      const baseUrl = getRequestBaseUrl(req);
+      res.json({
+        ok: true,
+        mode: store.isConfigured() ? 'vercel-supabase' : 'memory-test',
+        supabaseConfigured: store.isConfigured(),
+        queuedCount: available.filter((b) => b.status === 'queued').length,
+        opdsUrl: `${baseUrl}/opds`,
+        settings
+      });
+    } catch (err) {
+      next(err);
+    }
   });
 
-  // Settings
-  app.get('/api/settings', (req, res) => {
-    res.json({
-      settings: store.getSettings(),
-      opdsUrl: `${getRequestBaseUrl(req)}/opds`
-    });
+  app.get('/api/settings', async (req, res, next) => {
+    try {
+      res.json({
+        settings: await store.getSettings(),
+        opdsUrl: `${getRequestBaseUrl(req)}/opds`
+      });
+    } catch (err) {
+      next(err);
+    }
   });
 
-  app.put('/api/settings', async (req, res) => {
-    const settings = await store.updateSettings(req.body || {});
-    res.json({ settings });
+  app.put('/api/settings', async (req, res, next) => {
+    try {
+      const settings = await store.updateSettings(req.body || {});
+      res.json({ settings });
+    } catch (err) {
+      next(err);
+    }
   });
 
-  // List books (queue + recent deliveries)
-  app.get('/api/books', (req, res) => {
-    const includeDrafts = req.query.includeDrafts === '1';
-    const books = store.listBooks({ includeDrafts }).map(toPublicBook);
-    res.json({ books });
+  app.get('/api/books', async (req, res, next) => {
+    try {
+      const books = await store.listBooks();
+      res.json({ books: books.map(toPublicBook) });
+    } catch (err) {
+      next(err);
+    }
   });
 
-  app.get('/api/books/:id', (req, res) => {
-    const book = store.getBook(req.params.id);
-    if (!book) return res.status(404).json({ error: 'Book not found' });
-    res.json({ book: toPublicBook(book) });
+  app.get('/api/books/:id', async (req, res, next) => {
+    try {
+      const book = await store.getBook(req.params.id);
+      if (!book) return res.status(404).json({ error: 'Book not found' });
+      res.json({ book: toPublicBook(book) });
+    } catch (err) {
+      next(err);
+    }
   });
 
-  // Serve book cover for PWA preview
   app.get('/api/books/:id/cover', async (req, res) => {
-    const book = store.getBook(req.params.id);
-    if (!book || !book.coverPath || book.fileDeleted) {
+    try {
+      const book = await store.getBook(req.params.id);
+      if (!book || !book.coverPath || book.fileDeleted) {
+        return res.status(404).end();
+      }
+      if (!store.isConfigured()) {
+        const mem = store.getMemoryFile(book.coverPath);
+        if (!mem) return res.status(404).end();
+        res.setHeader('Content-Type', mem.contentType || book.coverMime || 'image/jpeg');
+        res.setHeader('Cache-Control', 'no-store');
+        return res.send(mem.buffer);
+      }
+
+      const signedUrl = await store.createSignedDownloadUrl(book.coverPath, 120);
+      const upstream = await fetch(signedUrl);
+      if (!upstream.ok) return res.status(404).end();
+      res.setHeader('Content-Type', book.coverMime || upstream.headers.get('content-type') || 'image/jpeg');
+      res.setHeader('Cache-Control', 'no-store');
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      return res.send(buf);
+    } catch {
       return res.status(404).end();
     }
+  });
+
+  // Step 1 of browser upload: mint signed Supabase Storage upload URLs
+  app.post('/api/books/prepare', async (req, res, next) => {
     try {
-      await fsp.access(book.coverPath);
-      res.setHeader('Content-Type', book.coverMime || 'image/jpeg');
-      res.setHeader('Cache-Control', 'no-store');
-      fs.createReadStream(book.coverPath).pipe(res);
-    } catch {
-      res.status(404).end();
+      const body = req.body || {};
+      const bookId = typeof body.bookId === 'string' && body.bookId ? body.bookId : store.createId();
+      const fileExt = body.fileExt === 'mobi' ? 'mobi' : 'epub';
+      const coverExt =
+        body.coverExt === 'png'
+          ? 'png'
+          : body.coverExt === 'webp'
+            ? 'webp'
+            : body.coverExt === 'jpg'
+              ? 'jpg'
+              : '';
+
+      if (!store.isConfigured()) {
+        const baseUrl = getRequestBaseUrl(req);
+        return res.json({
+          bookId,
+          fileUpload: {
+            path: `books/${bookId}.${fileExt}`,
+            signedUrl: `${baseUrl}/api/mock-upload/book/${bookId}.${fileExt}`,
+            token: 'mock'
+          },
+          coverUpload: coverExt
+            ? {
+                path: `covers/${bookId}.${coverExt}`,
+                signedUrl: `${baseUrl}/api/mock-upload/cover/${bookId}.${coverExt}`,
+                token: 'mock'
+              }
+            : null
+        });
+      }
+
+      const prepared = await store.createUploadUrls({ bookId, fileExt, coverExt });
+      return res.json(prepared);
+    } catch (err) {
+      next(err);
     }
   });
 
-  // Upload ebook (creates a draft ready for cover & metadata review)
-  app.post('/api/upload', upload.single('file'), async (req, res, next) => {
-    if (!req.file) {
-      return res.status(400).json({ error: 'No ebook file provided' });
-    }
+  // In-memory mock upload endpoint used only when SUPABASE_SERVICE_ROLE_KEY is unset (offline tests)
+  if (!store.isConfigured()) {
+    app.put(
+      '/api/mock-upload/:kind/:filename',
+      express.raw({ type: '*/*', limit: '50mb' }),
+      (req, res) => {
+        const folder = req.params.kind === 'cover' ? 'covers' : 'books';
+        const objectPath = `${folder}/${req.params.filename}`;
+        store.putMemoryFile(
+          objectPath,
+          Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0),
+          req.headers['content-type'] || 'application/octet-stream'
+        );
+        res.status(200).json({ ok: true });
+      }
+    );
+  }
+
+  // Step 2 of upload: record queued book metadata in Postgres
+  app.post('/api/books/commit', async (req, res, next) => {
     try {
-      const book = await processUploadedFile(req.file);
+      const body = req.body || {};
+      if (!body.storagePath) {
+        return res.status(400).json({ error: 'Missing storagePath' });
+      }
+      const book = await store.createBook({
+        id: body.id,
+        originalFilename: body.originalFilename,
+        originalExt: body.originalExt,
+        converted: body.converted,
+        fileExt: body.fileExt,
+        mimeType: body.mimeType,
+        storagePath: body.storagePath,
+        coverPath: body.coverPath || '',
+        coverMime: body.coverMime || '',
+        fileSize: body.fileSize,
+        title: body.title,
+        authors: body.authors,
+        comments: body.comments,
+        publisher: body.publisher,
+        publishedDate: body.publishedDate,
+        language: body.language,
+        tags: body.tags,
+        isbn: body.isbn,
+        series: body.series,
+        seriesIndex: body.seriesIndex
+      });
       res.status(201).json({ book: toPublicBook(book) });
     } catch (err) {
       next(err);
     }
   });
 
-  // Android Web Share Target (shares file straight into draft review)
-  app.post('/share-target', upload.single('file'), async (req, res) => {
-    if (!req.file) {
-      return res.redirect(303, '/?error=no-file');
-    }
+  app.patch('/api/books/:id', async (req, res, next) => {
     try {
-      const book = await processUploadedFile(req.file);
-      return res.redirect(303, `/?draft=${encodeURIComponent(book.id)}`);
+      const body = req.body || {};
+      const updated = await store.updateBook(req.params.id, body);
+      if (!updated) return res.status(404).json({ error: 'Book not found' });
+      res.json({ book: toPublicBook(updated) });
     } catch (err) {
-      return res.redirect(303, `/?error=${encodeURIComponent(err.message || 'upload-failed')}`);
+      next(err);
     }
   });
 
-  // Search Google Books & Open Library metadata
+  app.delete('/api/books/:id', async (req, res, next) => {
+    try {
+      const ok = await store.deleteBook(req.params.id);
+      if (!ok) return res.status(404).json({ error: 'Book not found' });
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/books/clear-history', async (req, res, next) => {
+    try {
+      const cleared = await store.clearHistory();
+      res.json({ ok: true, cleared });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   app.get('/api/metadata/search', async (req, res) => {
     const results = await searchBookMetadata({
       title: String(req.query.title || ''),
@@ -241,134 +267,42 @@ export function createApp() {
     res.json({ results });
   });
 
-  // Upload custom cover image from phone gallery
-  app.post('/api/books/:id/cover', upload.single('cover'), async (req, res) => {
-    const book = store.getBook(req.params.id);
-    if (!book || book.fileDeleted) {
-      if (req.file) await store.safeUnlink(req.file.path);
-      return res.status(404).json({ error: 'Book not found' });
-    }
-    if (!req.file) {
-      return res.status(400).json({ error: 'No cover image provided' });
-    }
-
-    const mime = (req.file.mimetype || '').toLowerCase();
-    if (!mime.startsWith('image/')) {
-      await store.safeUnlink(req.file.path);
-      return res.status(400).json({ error: 'File must be an image' });
-    }
-
-    const ext = mime.includes('png') ? '.png' : '.jpg';
-    const destPath = path.join(config.dataDir, 'covers', `${book.id}-custom${ext}`);
-    await store.safeUnlink(book.coverPath);
-    await fsp.rename(req.file.path, destPath);
-
-    const updated = await store.updateBook(book.id, {
-      coverPath: destPath,
-      coverMime: ext === '.png' ? 'image/png' : 'image/jpeg'
-    });
-    res.json({ book: toPublicBook(updated) });
-  });
-
-  // Finalize metadata + cover, embed into EPUB, and queue for KOReader
-  app.post('/api/books/:id/finalize', async (req, res, next) => {
-    const book = store.getBook(req.params.id);
-    if (!book || book.fileDeleted || !book.epubPath) {
-      return res.status(404).json({ error: 'Book not found or already deleted' });
-    }
-
-    const body = req.body || {};
-    let coverPath = book.coverPath;
-    let coverMime = book.coverMime;
-
+  app.get('/api/fetch-cover', async (req, res, next) => {
     try {
-      if (body.selectedCoverUrl && typeof body.selectedCoverUrl === 'string') {
-        const downloaded = await downloadCoverImage(
-          body.selectedCoverUrl,
-          path.join(config.dataDir, 'covers', `${book.id}-fetched`)
-        );
-        if (book.coverPath && book.coverPath !== downloaded.path) {
-          await store.safeUnlink(book.coverPath);
-        }
-        coverPath = downloaded.path;
-        coverMime = downloaded.contentType;
-      } else if (body.removeCover === true) {
-        await store.safeUnlink(book.coverPath);
-        coverPath = '';
-        coverMime = '';
-      }
-
-      const nextMeta = {
-        title: typeof body.title === 'string' ? body.title.trim() : book.title,
-        authors: typeof body.authors === 'string' ? body.authors.trim() : book.authors,
-        comments: typeof body.comments === 'string' ? body.comments.trim() : book.comments,
-        publisher: typeof body.publisher === 'string' ? body.publisher.trim() : book.publisher,
-        publishedDate: typeof body.publishedDate === 'string' ? body.publishedDate.trim() : book.publishedDate,
-        language: typeof body.language === 'string' ? body.language.trim() : book.language,
-        tags: typeof body.tags === 'string' ? body.tags.trim() : book.tags,
-        isbn: typeof body.isbn === 'string' ? body.isbn.trim() : book.isbn,
-        series: typeof body.series === 'string' ? body.series.trim() : book.series,
-        seriesIndex: typeof body.seriesIndex === 'string' ? body.seriesIndex.trim() : book.seriesIndex
-      };
-
-      if (!nextMeta.title) {
-        nextMeta.title = book.title || 'Untitled Book';
-      }
-
-      await applyMetadataAndCover(book.epubPath, nextMeta, coverPath);
-      const stat = await fsp.stat(book.epubPath);
-
-      const updated = await store.updateBook(book.id, {
-        ...nextMeta,
-        coverPath,
-        coverMime,
-        epubSize: stat.size,
-        status: 'queued',
-        queuedAt: book.queuedAt || new Date().toISOString(),
-        suggestions: []
-      });
-
-      res.json({ book: toPublicBook(updated) });
+      const url = String(req.query.url || '');
+      if (!url) return res.status(400).json({ error: 'Missing url parameter' });
+      const { buffer, contentType } = await fetchCoverBuffer(url);
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      return res.send(buffer);
     } catch (err) {
       next(err);
     }
   });
 
-  // Delete a book & its files immediately
-  app.delete('/api/books/:id', async (req, res) => {
-    const ok = await store.purgeBookFiles(req.params.id, { removeRecord: true });
-    if (!ok) return res.status(404).json({ error: 'Book not found' });
-    res.json({ ok: true });
+  // Fallback if Share Target hits server without SW intercept
+  app.post('/share-target', (req, res) => {
+    res.redirect(303, '/?error=Please+reopen+ShelfDrop+and+pick+the+file+directly');
   });
 
-  // Clear already-delivered history items
-  app.post('/api/books/clear-history', async (req, res) => {
-    const cleared = await store.clearHistory();
-    res.json({ ok: true, cleared });
-  });
-
-  // Serve static PWA frontend
-  app.use(express.static(PUBLIC_DIR, {
-    setHeaders(res, filePath) {
-      if (filePath.endsWith('sw.js')) {
-        res.setHeader('Cache-Control', 'no-cache');
+  // Static fallback when running locally (Vercel serves public/ via CDN)
+  app.use(
+    express.static(PUBLIC_DIR, {
+      setHeaders(res, filePath) {
+        if (filePath.endsWith('sw.js')) {
+          res.setHeader('Cache-Control', 'no-cache');
+        }
       }
-    }
-  }));
+    })
+  );
 
-  // Fallback to SPA index
   app.get('*', (req, res) => {
     res.sendFile(path.join(PUBLIC_DIR, 'index.html'));
   });
 
-  // Error handler
   app.use((err, req, res, _next) => {
-    const status = err.status || (err.code === 'LIMIT_FILE_SIZE' ? 413 : 500);
-    const message =
-      err.code === 'LIMIT_FILE_SIZE'
-        ? `File exceeds ${config.maxUploadMb} MB limit`
-        : err.message || 'Internal server error';
-    res.status(status).json({ error: message });
+    const status = err.status || 500;
+    res.status(status).json({ error: err.message || 'Internal server error' });
   });
 
   return app;

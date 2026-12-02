@@ -5,16 +5,22 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
+import JSZip from 'jszip';
 
 const execFileAsync = promisify(execFile);
 
-const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'shelfdrop-test-'));
-process.env.DATA_DIR = path.join(tmpRoot, 'data');
+// Ensure offline test mode uses InMemoryBookStore
+delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+delete process.env.SUPABASE_SECRET_KEY;
 process.env.AUTO_DELETE_SECONDS = '1';
 
-const { config } = await import('../src/config.js');
 const { createApp } = await import('../src/server.js');
-const { parseFilenameFallback } = await import('../src/calibre.js');
+const {
+  parseAndConvertMobi,
+  parseEpub,
+  parseFilenameFallback,
+  updateEpub
+} = await import('../public/ebook.js');
 
 let server;
 let baseUrl;
@@ -34,125 +40,213 @@ test.after(async () => {
   if (server) {
     await new Promise((resolve) => server.close(resolve));
   }
-  await fs.rm(tmpRoot, { recursive: true, force: true });
 });
 
-test('parseFilenameFallback cleans author and title', () => {
-  const res = parseFilenameFallback('Frank Herbert - Dune [z-lib.org].mobi');
+async function makeSampleEpub() {
+  const zip = new JSZip();
+  zip.file('mimetype', 'application/epub+zip', { compression: 'STORE' });
+  zip.file(
+    'META-INF/container.xml',
+    `<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>`
+  );
+  zip.file(
+    'OEBPS/content.opf',
+    `<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" unique-identifier="uid" version="2.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:1234</dc:identifier>
+    <dc:title>Original Title</dc:title>
+    <dc:creator>Original Author</dc:creator>
+  </metadata>
+  <manifest>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine><itemref idref="ch1"/></spine>
+</package>`
+  );
+  zip.file('OEBPS/ch1.xhtml', '<html><body><p>Hello Kindle</p></body></html>');
+  return await zip.generateAsync({ type: 'uint8array' });
+}
+
+test('parseFilenameFallback cleans filename metadata', () => {
+  const res = parseFilenameFallback('Frank Herbert - Dune [z-lib.org].epub');
   assert.equal(res.author, 'Frank Herbert');
   assert.equal(res.title, 'Dune');
 });
 
-test('health endpoint detects Calibre CLI', async () => {
-  const res = await fetch(`${baseUrl}/api/health`);
-  assert.equal(res.status, 200);
-  const data = await res.json();
-  assert.equal(data.ok, true);
-  assert.equal(data.calibre.available, true);
-});
-
-test('end-to-end MOBI -> EPUB conversion, cover embedding, OPDS download, and auto-delete', async () => {
-  // Generate a real MOBI file using Calibre
-  const srcTxt = path.join(tmpRoot, 'sample.txt');
-  const srcMobi = path.join(tmpRoot, 'Ursula Le Guin - Sample Tale.mobi');
-  await fs.writeFile(srcTxt, 'Chapter 1\n\nOnce upon a time in Earthsea.\n', 'utf8');
-  await execFileAsync(config.ebookConvertBin, [srcTxt, srcMobi], { timeout: 60000 });
-
-  // 1. Upload MOBI
-  const mobiBuf = await fs.readFile(srcMobi);
-  const uploadForm = new FormData();
-  uploadForm.append('file', new Blob([mobiBuf], { type: 'application/x-mobipocket-ebook' }), 'Ursula Le Guin - Sample Tale.mobi');
-
-  const uploadRes = await fetch(`${baseUrl}/api/upload`, { method: 'POST', body: uploadForm });
-  assert.equal(uploadRes.status, 201);
-  const { book: draft } = await uploadRes.json();
-  assert.equal(draft.status, 'draft');
-  assert.equal(draft.converted, true);
-  assert.equal(draft.originalExt, 'MOBI');
-
-  // 2. Upload custom 1x1 PNG cover
+test('pure-JS parseEpub and updateEpub embed metadata and cover cleanly', async () => {
+  const epubBytes = await makeSampleEpub();
   const png1x1 = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
     'base64'
   );
-  const coverForm = new FormData();
-  coverForm.append('cover', new Blob([png1x1], { type: 'image/png' }), 'cover.png');
-  const coverRes = await fetch(`${baseUrl}/api/books/${draft.id}/cover`, {
-    method: 'POST',
-    body: coverForm
-  });
-  assert.equal(coverRes.status, 200);
-  const { book: withCover } = await coverRes.json();
-  assert.equal(withCover.hasCover, true);
 
-  // 3. Finalize metadata & queue for Kindle
-  const finRes = await fetch(`${baseUrl}/api/books/${draft.id}/finalize`, {
+  const updated = await updateEpub(
+    epubBytes.buffer.slice(epubBytes.byteOffset, epubBytes.byteOffset + epubBytes.byteLength),
+    {
+      title: 'Dune',
+      authors: 'Frank Herbert',
+      comments: 'Desert planet epic.',
+      publisher: 'Chilton Books',
+      publishedDate: '1965',
+      isbn: '9780441172719',
+      tags: 'Sci-Fi, Classic'
+    },
+    { bytes: new Uint8Array(png1x1), mime: 'image/png' },
+    JSZip
+  );
+
+  const parsed = await parseEpub(
+    updated.buffer.slice(updated.byteOffset, updated.byteOffset + updated.byteLength),
+    'dune.epub',
+    JSZip
+  );
+  assert.equal(parsed.metadata.title, 'Dune');
+  assert.equal(parsed.metadata.authors, 'Frank Herbert');
+  assert.equal(parsed.metadata.comments, 'Desert planet epic.');
+  assert.equal(parsed.metadata.isbn, '9780441172719');
+  assert.equal(parsed.coverMime, 'image/png');
+  assert.ok(parsed.coverBytes && parsed.coverBytes.length > 0);
+});
+
+test('pure-JS parseAndConvertMobi converts Calibre-generated MOBI to valid EPUB', async (t) => {
+  const calibreBin = 'C:\\Program Files\\Calibre2\\ebook-convert.exe';
+  try {
+    await fs.access(calibreBin);
+  } catch {
+    t.skip('Local Calibre not installed for generating test MOBI fixture');
+    return;
+  }
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'shelfdrop-mobi-'));
+  try {
+    const txtPath = path.join(tmpDir, 'story.txt');
+    const mobiPath = path.join(tmpDir, 'Ursula Le Guin - Earthsea.mobi');
+    await fs.writeFile(txtPath, 'Chapter 1\n\nIn the beginning there was magic.\n', 'utf8');
+    await execFileAsync(
+      calibreBin,
+      [txtPath, mobiPath, '--title', 'Earthsea', '--authors', 'Ursula Le Guin'],
+      { timeout: 60000 }
+    );
+
+    const mobiBuf = await fs.readFile(mobiPath);
+    const ab = mobiBuf.buffer.slice(mobiBuf.byteOffset, mobiBuf.byteOffset + mobiBuf.byteLength);
+    const res = await parseAndConvertMobi(ab, 'Ursula Le Guin - Earthsea.mobi', JSZip);
+
+    assert.equal(res.passthroughMobi, false);
+    assert.ok(res.epubBytes && res.epubBytes.length > 0);
+    const parsed = await parseEpub(
+      res.epubBytes.buffer.slice(res.epubBytes.byteOffset, res.epubBytes.byteOffset + res.epubBytes.byteLength),
+      'earthsea.epub',
+      JSZip
+    );
+    assert.match(parsed.metadata.title, /Earthsea/i);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('prepare -> upload -> commit -> OPDS download -> auto-delete lifecycle', async () => {
+  const epubBytes = await makeSampleEpub();
+  const png1x1 = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    'base64'
+  );
+
+  // 1. Prepare signed upload URLs
+  const prepRes = await fetch(`${baseUrl}/api/books/prepare`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fileExt: 'epub', coverExt: 'png' })
+  });
+  assert.equal(prepRes.status, 200);
+  const prep = await prepRes.json();
+
+  // 2. Upload EPUB + cover to signed URLs
+  const putBook = await fetch(prep.fileUpload.signedUrl, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/epub+zip' },
+    body: epubBytes
+  });
+  assert.equal(putBook.status, 200);
+
+  const putCover = await fetch(prep.coverUpload.signedUrl, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'image/png' },
+    body: png1x1
+  });
+  assert.equal(putCover.status, 200);
+
+  // 3. Commit metadata
+  const commitRes = await fetch(`${baseUrl}/api/books/commit`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      title: 'A Wizard of Earthsea',
-      authors: 'Ursula K. Le Guin',
-      comments: 'Classic fantasy novel.',
-      tags: 'Fantasy'
+      id: prep.bookId,
+      originalFilename: 'piranesi.epub',
+      originalExt: 'EPUB',
+      converted: false,
+      fileExt: 'epub',
+      mimeType: 'application/epub+zip',
+      storagePath: prep.fileUpload.path,
+      coverPath: prep.coverUpload.path,
+      coverMime: 'image/png',
+      fileSize: epubBytes.byteLength,
+      title: 'Piranesi',
+      authors: 'Susanna Clarke'
     })
   });
-  assert.equal(finRes.status, 200);
-  const { book: queued } = await finRes.json();
-  assert.equal(queued.status, 'queued');
-  assert.equal(queued.title, 'A Wizard of Earthsea');
+  assert.equal(commitRes.status, 201);
 
-  // 4. Verify OPDS feed lists the book & cover
+  // 4. Verify OPDS XML feed
   const opdsRes = await fetch(`${baseUrl}/opds`);
   assert.equal(opdsRes.status, 200);
   const opdsXml = await opdsRes.text();
-  assert.match(opdsXml, /A Wizard of Earthsea/);
-  assert.match(opdsXml, /Ursula K\. Le Guin/);
-  assert.match(opdsXml, new RegExp(`/opds/download/${draft.id}`));
-  assert.match(opdsXml, new RegExp(`/opds/cover/${draft.id}`));
+  assert.match(opdsXml, /Piranesi/);
+  assert.match(opdsXml, /Susanna Clarke/);
 
-  // 5. Verify HEAD request does NOT delete or mark delivered
-  const headRes = await fetch(`${baseUrl}/opds/download/${draft.id}`, { method: 'HEAD' });
+  // 5. HEAD does not delete
+  const headRes = await fetch(`${baseUrl}/opds/download/${prep.bookId}`, { method: 'HEAD' });
   assert.equal(headRes.status, 200);
-  assert.equal(headRes.headers.get('content-type'), 'application/epub+zip');
 
-  const checkAfterHead = await (await fetch(`${baseUrl}/api/books/${draft.id}`)).json();
-  assert.equal(checkAfterHead.book.status, 'queued');
-
-  // 6. Download EPUB via OPDS
-  const dlRes = await fetch(`${baseUrl}/opds/download/${draft.id}`);
+  // 6. GET downloads EPUB and schedules auto-delete (1s in test)
+  const dlRes = await fetch(`${baseUrl}/opds/download/${prep.bookId}`);
   assert.equal(dlRes.status, 200);
-  const epubBytes = Buffer.from(await dlRes.arrayBuffer());
-  assert.equal(epubBytes.subarray(0, 2).toString('ascii'), 'PK'); // valid ZIP/EPUB signature
+  const dlBytes = Buffer.from(await dlRes.arrayBuffer());
+  assert.equal(dlBytes.subarray(0, 2).toString('ascii'), 'PK');
 
-  // 7. Verify auto-delete fires after configured 1s grace window
-  await new Promise((r) => setTimeout(r, 1600));
-  const afterDelete = await (await fetch(`${baseUrl}/api/books/${draft.id}`)).json();
-  assert.equal(afterDelete.book.status, 'delivered');
-  assert.equal(afterDelete.book.fileDeleted, true);
+  // 7. Wait >1s and trigger lazy sweep via GET /api/books
+  await new Promise((r) => setTimeout(r, 1200));
+  const listRes = await fetch(`${baseUrl}/api/books`);
+  const { books } = await listRes.json();
+  const target = books.find((b) => b.id === prep.bookId);
+  assert.equal(target.status, 'delivered');
+  assert.equal(target.fileDeleted, true);
 
-  const opdsAfter = await (await fetch(`${baseUrl}/opds/download/${draft.id}`)).status;
-  assert.equal(opdsAfter, 404);
+  const afterDel = await fetch(`${baseUrl}/opds/download/${prep.bookId}`);
+  assert.equal(afterDel.status, 404);
 });
 
-test('OPDS passcode protection works when configured', async () => {
-  const setRes = await fetch(`${baseUrl}/api/settings`, {
+test('OPDS passcode protection enforces Basic Auth', async () => {
+  await fetch(`${baseUrl}/api/settings`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ opdsPasscode: 'secret99' })
+    body: JSON.stringify({ opdsPasscode: 'kindle42' })
   });
-  assert.equal(setRes.status, 200);
 
   const unauth = await fetch(`${baseUrl}/opds`);
   assert.equal(unauth.status, 401);
 
   const auth = await fetch(`${baseUrl}/opds`, {
     headers: {
-      Authorization: `Basic ${Buffer.from('kindle:secret99').toString('base64')}`
+      Authorization: `Basic ${Buffer.from('kindle:kindle42').toString('base64')}`
     }
   });
   assert.equal(auth.status, 200);
 
-  // Reset passcode
   await fetch(`${baseUrl}/api/settings`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
