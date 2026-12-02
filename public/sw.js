@@ -1,4 +1,4 @@
-const CACHE_NAME = 'shelfdrop-shell-v2';
+const CACHE_NAME = 'kindrop-shell-v3';
 const SHELL_ASSETS = [
   '/',
   '/styles.css',
@@ -12,7 +12,7 @@ const SHELL_ASSETS = [
 
 function openShareDb() {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open('shelfdrop-share', 1);
+    const req = indexedDB.open('kindrop-share', 1);
     req.onupgradeneeded = () => {
       req.result.createObjectStore('shared');
     };

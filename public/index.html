@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#C85D37" />
   <meta name="description" content="Upload EPUB or MOBI books, attach covers & metadata, and send wirelessly to KOReader." />
-  <title>ShelfDrop — Kindle Wireless Inbox</title>
+  <title>KinDrop — Kindle Wireless Inbox</title>
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
   <link rel="apple-touch-icon" href="/icons/icon-192.png" />
@@ -26,7 +26,7 @@
           </svg>
         </div>
         <div>
-          <h1>ShelfDrop</h1>
+          <h1>KinDrop</h1>
           <p class="subtitle">Kindle Wireless Inbox</p>
         </div>
       </div>
@@ -253,9 +253,9 @@
         <ol class="steps-list">
           <li>Open <strong>KOReader</strong> on your Kindle and tap the top menu.</li>
           <li>Go to <strong>Search (magnifying glass) → OPDS catalog</strong>.</li>
-          <li>Tap <strong>+</strong> (Add catalog), name it <strong>ShelfDrop</strong>, and paste the URL above.</li>
-          <li id="connect-auth-note">Leave username &amp; password blank (unless you set a passcode in Settings).</li>
-          <li>Tap <strong>ShelfDrop</strong> anytime to browse queued books with covers and download straight to your Kindle.</li>
+          <li>Tap <strong>+</strong> (Add catalog), name it <strong>KinDrop</strong>, and paste the URL above.</li>
+          <li id="connect-auth-note">Leave username &amp; password blank (or set an optional passcode in Settings).</li>
+          <li>Tap <strong>KinDrop</strong> anytime to browse queued books with covers and download straight to your Kindle.</li>
         </ol>
       </div>
     </div>
@@ -290,10 +290,10 @@
         <div class="field-group">
           <label class="field-label" for="setting-delay">Cleanup grace window</label>
           <select id="setting-delay">
-            <option value="0">Immediately after download</option>
-            <option value="15">15 seconds</option>
-            <option value="60">60 seconds (recommended)</option>
-            <option value="180">3 minutes</option>
+            <option value="600">10 minutes (recommended)</option>
+            <option value="3600">1 hour</option>
+            <option value="86400">24 hours</option>
+            <option value="604800">7 days</option>
           </select>
         </div>
 

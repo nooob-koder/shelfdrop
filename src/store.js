@@ -94,7 +94,7 @@ class SupabaseBookStore {
           : current.autoDeleteAfterTransfer,
       auto_delete_delay_seconds:
         typeof patch.autoDeleteDelaySeconds === 'number' && Number.isFinite(patch.autoDeleteDelaySeconds)
-          ? Math.max(0, Math.min(3600, Math.round(patch.autoDeleteDelaySeconds)))
+          ? Math.max(0, Math.min(604800, Math.round(patch.autoDeleteDelaySeconds)))
           : current.autoDeleteDelaySeconds,
       updated_at: new Date().toISOString()
     };
@@ -435,7 +435,7 @@ class InMemoryBookStore {
       this.settings.autoDeleteAfterTransfer = patch.autoDeleteAfterTransfer;
     }
     if (typeof patch.autoDeleteDelaySeconds === 'number' && Number.isFinite(patch.autoDeleteDelaySeconds)) {
-      this.settings.autoDeleteDelaySeconds = Math.max(0, Math.min(3600, Math.round(patch.autoDeleteDelaySeconds)));
+      this.settings.autoDeleteDelaySeconds = Math.max(0, Math.min(604800, Math.round(patch.autoDeleteDelaySeconds)));
     }
     return this.getSettings();
   }

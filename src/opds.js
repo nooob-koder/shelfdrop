@@ -48,8 +48,8 @@ export async function opdsAuthMiddleware(req, res, next) {
 
     const header = req.headers.authorization || '';
     if (!header.startsWith('Basic ')) {
-      res.setHeader('WWW-Authenticate', 'Basic realm="ShelfDrop OPDS"');
-      return res.status(401).send('Authentication required for ShelfDrop OPDS');
+      res.setHeader('WWW-Authenticate', 'Basic realm="KinDrop OPDS"');
+      return res.status(401).send('Authentication required for KinDrop OPDS');
     }
 
     const decoded = Buffer.from(header.slice(6), 'base64').toString('utf8');
@@ -65,7 +65,7 @@ export async function opdsAuthMiddleware(req, res, next) {
       return next();
     }
 
-    res.setHeader('WWW-Authenticate', 'Basic realm="ShelfDrop OPDS"');
+    res.setHeader('WWW-Authenticate', 'Basic realm="KinDrop OPDS"');
     return res.status(401).send('Invalid OPDS credentials');
   } catch (err) {
     next(err);
@@ -88,7 +88,7 @@ export function buildOpdsFeedXml(books, baseUrl) {
       const mime = book.mimeType || 'application/epub+zip';
 
       return `  <entry>
-    <id>urn:shelfdrop:book:${escapeXml(book.id)}</id>
+    <id>urn:kindrop:book:${escapeXml(book.id)}</id>
     <title>${escapeXml(book.title)}</title>
     <updated>${escapeXml(book.updatedAt || updated)}</updated>
     <author>
@@ -108,12 +108,12 @@ export function buildOpdsFeedXml(books, baseUrl) {
 <feed xmlns="http://www.w3.org/2005/Atom"
       xmlns:dc="http://purl.org/dc/terms/"
       xmlns:opds="http://opds-spec.org/2010/catalog">
-  <id>urn:shelfdrop:catalog</id>
-  <title>ShelfDrop — Ready for Kindle</title>
+  <id>urn:kindrop:catalog</id>
+  <title>KinDrop — Ready for Kindle</title>
   <subtitle>${books.length} ${books.length === 1 ? 'book' : 'books'} waiting in queue</subtitle>
   <updated>${escapeXml(updated)}</updated>
   <author>
-    <name>ShelfDrop</name>
+    <name>KinDrop</name>
   </author>
   <link rel="self" href="${escapeXml(baseUrl)}/opds" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>
   <link rel="start" href="${escapeXml(baseUrl)}/opds" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>

@@ -1,6 +1,6 @@
 {
-  "name": "ShelfDrop — Kindle Wireless Inbox",
-  "short_name": "ShelfDrop",
+  "name": "KinDrop — Kindle Wireless Inbox",
+  "short_name": "KinDrop",
   "description": "Convert EPUB/MOBI books, attach covers & metadata, and send wirelessly to KOReader.",
   "start_url": "/",
   "scope": "/",

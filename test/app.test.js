@@ -205,6 +205,7 @@ test('prepare -> upload -> commit -> OPDS download -> auto-delete lifecycle', as
   const opdsRes = await fetch(`${baseUrl}/opds`);
   assert.equal(opdsRes.status, 200);
   const opdsXml = await opdsRes.text();
+  assert.match(opdsXml, /KinDrop/);
   assert.match(opdsXml, /Piranesi/);
   assert.match(opdsXml, /Susanna Clarke/);
 
@@ -252,4 +253,17 @@ test('OPDS passcode protection enforces Basic Auth', async () => {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ opdsPasscode: '' })
   });
+});
+
+test('cleanup grace window accepts 10m, 1h, 24h, and 7d (604800s)', async () => {
+  for (const seconds of [600, 3600, 86400, 604800]) {
+    const res = await fetch(`${baseUrl}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ autoDeleteDelaySeconds: seconds })
+    });
+    assert.equal(res.status, 200);
+    const { settings } = await res.json();
+    assert.equal(settings.autoDeleteDelaySeconds, seconds);
+  }
 });

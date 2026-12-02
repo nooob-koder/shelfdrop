@@ -1,7 +1,7 @@
 {
-  "name": "shelfdrop",
+  "name": "kindrop",
   "version": "1.0.0",
-  "description": "Mobile-first PWA to convert EPUB/MOBI ebooks, attach covers & metadata, and deliver wirelessly to KOReader via OPDS.",
+  "description": "KinDrop: Mobile-first PWA to prepare EPUB/MOBI books, attach covers & metadata, and deliver wirelessly to KOReader via OPDS.",
   "type": "module",
   "main": "src/server.js",
   "scripts": {

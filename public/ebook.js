@@ -299,22 +299,22 @@ export async function updateEpub(arrayBuffer, metadata, coverAction, JSZipLib) {
   // Update manifest cover item if replacing or clearing cover
   if (coverAction === null || coverAction?.bytes) {
     updatedOpf = updatedOpf.replace(/\s*properties\s*=\s*["']cover-image["']/gi, '');
-    updatedOpf = updatedOpf.replace(/<item\b[^>]*id\s*=\s*["']shelfdrop-cover["'][^>]*\/?>\s*/gi, '');
+    updatedOpf = updatedOpf.replace(/<item\b[^>]*id\s*=\s*["'](?:shelfdrop|kindrop)-cover["'][^>]*\/?>\s*/gi, '');
   }
 
   if (coverAction?.bytes) {
     const ext = coverAction.mime === 'image/png' ? 'png' : 'jpg';
-    const coverHref = `shelfdrop-cover.${ext}`;
+    const coverHref = `kindrop-cover.${ext}`;
     const coverZipPath = `${opfDir}${coverHref}`;
     zip.file(coverZipPath, coverAction.bytes);
 
     updatedOpf = updatedOpf.replace(
       /<\/metadata>/i,
-      `    <meta name="cover" content="shelfdrop-cover"/>\n  </metadata>`
+      `    <meta name="cover" content="kindrop-cover"/>\n  </metadata>`
     );
     updatedOpf = updatedOpf.replace(
       /<\/manifest>/i,
-      `    <item id="shelfdrop-cover" href="${coverHref}" media-type="${coverAction.mime || 'image/jpeg'}" properties="cover-image"/>\n  </manifest>`
+      `    <item id="kindrop-cover" href="${coverHref}" media-type="${coverAction.mime || 'image/jpeg'}" properties="cover-image"/>\n  </manifest>`
     );
   }
 

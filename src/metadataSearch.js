@@ -42,7 +42,7 @@ async function fetchJson(url) {
     const res = await fetch(url, {
       signal: controller.signal,
       headers: {
-        'User-Agent': 'ShelfDrop/2.0 (KOReader OPDS Helper)'
+        'User-Agent': 'KinDrop/2.0 (KOReader OPDS Helper)'
       }
     });
     if (!res.ok) return null;
@@ -200,7 +200,7 @@ export async function fetchCoverBuffer(imageUrl) {
     const res = await fetch(parsedUrl.toString(), {
       signal: controller.signal,
       headers: {
-        'User-Agent': 'ShelfDrop/2.0'
+        'User-Agent': 'KinDrop/2.0'
       }
     });
 

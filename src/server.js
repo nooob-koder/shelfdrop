@@ -282,7 +282,7 @@ export function createApp() {
 
   // Fallback if Share Target hits server without SW intercept
   app.post('/share-target', (req, res) => {
-    res.redirect(303, '/?error=Please+reopen+ShelfDrop+and+pick+the+file+directly');
+    res.redirect(303, '/?error=Please+reopen+KinDrop+and+pick+the+file+directly');
   });
 
   // Static fallback when running locally (Vercel serves public/ via CDN)
@@ -313,6 +313,6 @@ export default defaultApp;
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   defaultApp.listen(config.port, '0.0.0.0', () => {
-    console.log(`ShelfDrop listening on http://0.0.0.0:${config.port}`);
+    console.log(`KinDrop listening on http://0.0.0.0:${config.port}`);
   });
 }

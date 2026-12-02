@@ -454,7 +454,23 @@ function renderBooks() {
       let label = 'Delivered ✓';
       if (book.deleteAfter) {
         const secs = Math.max(0, Math.ceil((new Date(book.deleteAfter).getTime() - Date.now()) / 1000));
-        label = secs > 0 ? `Delivered ✓ · Cleaning in ${secs}s` : 'Delivered ✓ · Cleaning…';
+        if (secs <= 0) {
+          label = 'Delivered ✓ · Cleaning…';
+        } else if (secs < 60) {
+          label = `Delivered ✓ · Cleaning in ${secs}s`;
+        } else if (secs < 3600) {
+          const mins = Math.floor(secs / 60);
+          const rem = secs % 60;
+          label = `Delivered ✓ · Cleaning in ${mins}m${rem ? ` ${rem}s` : ''}`;
+        } else if (secs < 86400) {
+          const hrs = Math.floor(secs / 3600);
+          const mins = Math.floor((secs % 3600) / 60);
+          label = `Delivered ✓ · Cleaning in ${hrs}h${mins ? ` ${mins}m` : ''}`;
+        } else {
+          const days = Math.floor(secs / 86400);
+          const hrs = Math.floor((secs % 86400) / 3600);
+          label = `Delivered ✓ · Cleaning in ${days}d${hrs ? ` ${hrs}h` : ''}`;
+        }
       }
       statusBadge.textContent = label;
     } else {
@@ -543,7 +559,9 @@ async function loadHealth() {
 
     const s = data.settings || {};
     els.settingAutodelete.checked = s.autoDeleteAfterTransfer !== false;
-    els.settingDelay.value = String(s.autoDeleteDelaySeconds ?? 60);
+    const savedDelay = String(s.autoDeleteDelaySeconds ?? 600);
+    const hasDelayOption = [...els.settingDelay.options].some((o) => o.value === savedDelay);
+    els.settingDelay.value = hasDelayOption ? savedDelay : '600';
     els.settingPasscode.value = s.opdsPasscode || '';
     if (s.envAuthActive) {
       els.settingPasscode.disabled = true;
@@ -561,7 +579,7 @@ async function loadHealth() {
 // Share-target IndexedDB retrieval
 function openShareDb() {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open('shelfdrop-share', 1);
+    const req = indexedDB.open('kindrop-share', 1);
     req.onupgradeneeded = () => {
       req.result.createObjectStore('shared');
     };
