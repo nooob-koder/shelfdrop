@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: shelfdrop
+    runtime: docker
+    plan: free
+    envVars:
+      - key: PORT
+        value: "7860"
+      - key: AUTO_DELETE_SECONDS
+        value: "60"

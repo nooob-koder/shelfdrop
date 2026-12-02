@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#C85D37" />
+  <meta name="description" content="Upload EPUB or MOBI books, attach covers & metadata, and send wirelessly to KOReader." />
+  <title>ShelfDrop — Kindle Wireless Inbox</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
+  <link rel="apple-touch-icon" href="/icons/icon-192.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,500;0,6..72,600;1,6..72,400&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" />
+            <path d="M12 7v6" />
+            <path d="m9.5 10.5 2.5 2.5 2.5-2.5" />
+          </svg>
+        </div>
+        <div>
+          <h1>ShelfDrop</h1>
+          <p class="subtitle">Kindle Wireless Inbox</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="btn-install" class="pill-btn hidden" type="button" title="Install App">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3v12" />
+            <path d="m7 10 5 5 5-5" />
+            <path d="M5 21h14" />
+          </svg>
+          <span>Install</span>
+        </button>
+        <button id="btn-connect" class="pill-btn pill-accent" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M5 12.55a11 11 0 0 1 14.08 0" />
+            <path d="M1.42 9a16 16 0 0 1 21.16 0" />
+            <path d="M8.53 16.11a6 6 0 0 1 6.95 0" />
+            <line x1="12" y1="20" x2="12.01" y2="20" />
+          </svg>
+          <span>Kindle Setup</span>
+        </button>
+        <button id="btn-settings" class="icon-btn" type="button" aria-label="Settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <div id="calibre-warning" class="banner banner-warn hidden"></div>
+
+    <main class="main-content">
+      <section class="upload-section">
+        <label id="drop-zone" class="drop-zone" for="file-input" tabindex="0">
+          <input id="file-input" type="file" accept=".epub,.mobi,.azw,.azw3,.fb2,.txt" class="sr-only" />
+          <div id="drop-idle" class="drop-inner">
+            <div class="drop-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="17 8 12 3 7 8" />
+                <line x1="12" y1="3" x2="12" y2="15" />
+              </svg>
+            </div>
+            <h2>Drop or choose an ebook</h2>
+            <p>Supports <strong>EPUB</strong>, <strong>MOBI</strong>, AZW3 &amp; FB2. Auto-converts to EPUB and fetches covers.</p>
+            <span class="cta-chip">Choose File</span>
+          </div>
+          <div id="drop-busy" class="drop-inner hidden">
+            <div class="spinner"></div>
+            <h2 id="upload-status-title">Preparing your book…</h2>
+            <p id="upload-status-sub">Converting &amp; looking up cover art</p>
+          </div>
+        </label>
+      </section>
+
+      <section class="shelf-section">
+        <div class="section-head">
+          <div class="section-title-group">
+            <h2>Kindle Queue</h2>
+            <span id="queue-count" class="count-badge">0</span>
+          </div>
+          <button id="btn-clear-history" class="text-btn hidden" type="button">Clear completed</button>
+        </div>
+
+        <div id="book-list" class="book-list"></div>
+
+        <div id="empty-state" class="empty-state">
+          <div class="empty-illustration" aria-hidden="true">
+            <svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="1.6">
+              <rect x="14" y="10" width="36" height="44" rx="5" />
+              <line x1="22" y1="22" x2="42" y2="22" />
+              <line x1="22" y1="30" x2="36" y2="30" />
+              <circle cx="32" cy="46" r="2" fill="currentColor" />
+            </svg>
+          </div>
+          <h3>Your Kindle shelf is clear</h3>
+          <p>Upload an EPUB or MOBI above. Once you download it in KOReader, the server automatically cleans up the file.</p>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Review & Cover Picker Sheet -->
+  <div id="review-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="review-title">
+    <div class="modal-sheet">
+      <div class="sheet-handle"></div>
+      <div class="modal-head">
+        <div>
+          <h2 id="review-title">Review &amp; Pick Cover</h2>
+          <p id="review-subtitle" class="muted-small"></p>
+        </div>
+        <button id="btn-close-review" class="icon-btn" type="button" aria-label="Close">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="modal-body">
+        <div class="cover-hero">
+          <div id="preview-cover-box" class="cover-preview-frame">
+            <img id="preview-cover-img" alt="Selected book cover" class="hidden" referrerpolicy="no-referrer" />
+            <div id="preview-cover-empty" class="cover-placeholder">
+              <span>No Cover</span>
+            </div>
+          </div>
+          <div class="cover-actions">
+            <p class="field-label">Cover Art</p>
+            <p class="muted-small">Pick a match below or upload an image from your phone.</p>
+            <div class="cover-btn-row">
+              <label class="secondary-btn small-btn" for="custom-cover-input">
+                <input id="custom-cover-input" type="file" accept="image/*" class="sr-only" />
+                Upload Image
+              </label>
+              <button id="btn-remove-cover" class="ghost-btn small-btn" type="button">Clear</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="search-bar-wrap">
+          <label class="field-label" for="meta-search-input">Find Cover &amp; Metadata</label>
+          <div class="search-row">
+            <input id="meta-search-input" type="search" placeholder="Title, author, or ISBN…" />
+            <button id="btn-meta-search" class="secondary-btn" type="button">Search</button>
+          </div>
+        </div>
+
+        <div id="suggestions-wrap" class="suggestions-wrap">
+          <div id="suggestions-status" class="muted-small hidden">Searching Open Library &amp; Google Books…</div>
+          <div id="suggestions-strip" class="suggestions-strip"></div>
+        </div>
+
+        <form id="review-form" class="meta-form">
+          <div class="field-group">
+            <label class="field-label" for="field-title">Title</label>
+            <input id="field-title" name="title" type="text" required placeholder="Book title" />
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="field-authors">Author(s)</label>
+            <input id="field-authors" name="authors" type="text" placeholder="Author name" />
+          </div>
+
+          <details class="more-details">
+            <summary>More details (description, publisher, series, ISBN)</summary>
+            <div class="more-fields">
+              <div class="two-col">
+                <div class="field-group">
+                  <label class="field-label" for="field-publisher">Publisher</label>
+                  <input id="field-publisher" name="publisher" type="text" />
+                </div>
+                <div class="field-group">
+                  <label class="field-label" for="field-date">Year / Date</label>
+                  <input id="field-date" name="publishedDate" type="text" placeholder="2024" />
+                </div>
+              </div>
+              <div class="two-col">
+                <div class="field-group">
+                  <label class="field-label" for="field-series">Series</label>
+                  <input id="field-series" name="series" type="text" />
+                </div>
+                <div class="field-group">
+                  <label class="field-label" for="field-series-idx">Book #</label>
+                  <input id="field-series-idx" name="seriesIndex" type="text" placeholder="1" />
+                </div>
+              </div>
+              <div class="two-col">
+                <div class="field-group">
+                  <label class="field-label" for="field-isbn">ISBN</label>
+                  <input id="field-isbn" name="isbn" type="text" />
+                </div>
+                <div class="field-group">
+                  <label class="field-label" for="field-tags">Tags</label>
+                  <input id="field-tags" name="tags" type="text" placeholder="Sci-Fi, Novel" />
+                </div>
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="field-comments">Description</label>
+                <textarea id="field-comments" name="comments" rows="3" placeholder="Short book synopsis…"></textarea>
+              </div>
+            </div>
+          </details>
+
+          <div class="modal-footer">
+            <button id="btn-discard-draft" class="ghost-btn" type="button">Discard</button>
+            <button id="btn-finalize" class="primary-btn" type="submit">
+              <span>Queue for Kindle</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Connect Kindle (KOReader OPDS) Modal -->
+  <div id="connect-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="connect-title">
+    <div class="modal-sheet modal-compact">
+      <div class="sheet-handle"></div>
+      <div class="modal-head">
+        <div>
+          <h2 id="connect-title">Connect KOReader</h2>
+          <p class="muted-small">One-time wireless setup on your Kindle</p>
+        </div>
+        <button id="btn-close-connect" class="icon-btn" type="button" aria-label="Close">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="modal-body">
+        <div class="opds-box">
+          <span class="field-label">Your OPDS Catalog URL</span>
+          <div class="copy-row">
+            <code id="opds-url-text">Loading…</code>
+            <button id="btn-copy-opds" class="secondary-btn small-btn" type="button">Copy</button>
+          </div>
+        </div>
+
+        <ol class="steps-list">
+          <li>Open <strong>KOReader</strong> on your Kindle and tap the top menu.</li>
+          <li>Go to <strong>Search (magnifying glass) → OPDS catalog</strong>.</li>
+          <li>Tap <strong>+</strong> (Add catalog), name it <strong>ShelfDrop</strong>, and paste the URL above.</li>
+          <li id="connect-auth-note">Leave username &amp; password blank (unless you set a passcode in Settings).</li>
+          <li>Tap <strong>ShelfDrop</strong> anytime to browse queued books with covers and download straight to your Kindle.</li>
+        </ol>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <div class="modal-sheet modal-compact">
+      <div class="sheet-handle"></div>
+      <div class="modal-head">
+        <div>
+          <h2 id="settings-title">Preferences</h2>
+          <p class="muted-small">Privacy &amp; automatic cleanup</p>
+        </div>
+        <button id="btn-close-settings" class="icon-btn" type="button" aria-label="Close">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+      </div>
+
+      <form id="settings-form" class="modal-body meta-form">
+        <label class="toggle-row">
+          <div>
+            <span class="field-label">Auto-delete after Kindle download</span>
+            <p class="muted-small">Removes EPUB &amp; cover files automatically once KOReader finishes downloading.</p>
+          </div>
+          <input id="setting-autodelete" type="checkbox" checked />
+        </label>
+
+        <div class="field-group">
+          <label class="field-label" for="setting-delay">Cleanup grace window</label>
+          <select id="setting-delay">
+            <option value="15">15 seconds (fast cleanup)</option>
+            <option value="60">60 seconds (recommended)</option>
+            <option value="180">3 minutes</option>
+          </select>
+        </div>
+
+        <div class="field-group">
+          <label class="field-label" for="setting-passcode">OPDS Passcode (optional)</label>
+          <input id="setting-passcode" type="text" placeholder="Leave blank for no password" autocomplete="off" />
+          <p id="setting-env-note" class="muted-small">If set, enter any username (e.g. <code>kindle</code>) and this passcode in KOReader.</p>
+        </div>
+
+        <div class="modal-footer">
+          <button class="primary-btn" type="submit">Save Preferences</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

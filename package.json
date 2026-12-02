@@ -1,0 +1,19 @@
+{
+  "name": "shelfdrop",
+  "version": "1.0.0",
+  "description": "Mobile-first PWA to convert EPUB/MOBI ebooks, attach covers & metadata, and deliver wirelessly to KOReader via OPDS.",
+  "type": "module",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "multer": "^2.5.0"
+  }
+}
