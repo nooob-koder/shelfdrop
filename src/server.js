@@ -308,9 +308,11 @@ export function createApp() {
   return app;
 }
 
+const defaultApp = createApp();
+export default defaultApp;
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const app = createApp();
-  app.listen(config.port, '0.0.0.0', () => {
+  defaultApp.listen(config.port, '0.0.0.0', () => {
     console.log(`ShelfDrop listening on http://0.0.0.0:${config.port}`);
   });
 }
