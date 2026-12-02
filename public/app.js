@@ -223,6 +223,39 @@ function renderSuggestions(items) {
   }
 }
 
+function normalizeWords(str) {
+  return String(str || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function findBestSuggestion(draft, suggestions) {
+  if (!suggestions || suggestions.length === 0) return null;
+  const targetTitle = normalizeWords(draft.title);
+  const targetAuthor = normalizeWords(draft.authors);
+
+  let best = null;
+  let bestScore = -1;
+  for (const item of suggestions) {
+    let score = 0;
+    const itemTitle = normalizeWords(item.title);
+    const itemAuthor = normalizeWords(item.authors);
+    if (targetTitle && itemTitle === targetTitle) score += 6;
+    else if (targetTitle && (itemTitle.includes(targetTitle) || targetTitle.includes(itemTitle))) score += 3;
+    if (targetAuthor && itemAuthor && (itemAuthor.includes(targetAuthor) || targetAuthor.includes(itemAuthor))) {
+      score += 4;
+    }
+    if (item.coverUrl) score += 2;
+    if (item.description) score += 1;
+    if (score > bestScore) {
+      bestScore = score;
+      best = item;
+    }
+  }
+  return bestScore >= 3 ? best : suggestions.find((s) => s.coverUrl) || suggestions[0];
+}
+
 function openReviewModal(draft) {
   revokePreviewObjectUrl();
   state.activeDraft = draft;
@@ -232,11 +265,6 @@ function openReviewModal(draft) {
 
   const isLocalDraft = Boolean(draft.isLocalDraft);
   els.reviewTitle.textContent = isLocalDraft ? 'Review & Pick Cover' : 'Edit Queued Book';
-
-  const parts = [draft.originalFilename];
-  if (draft.converted) parts.push(`${draft.originalExt} → EPUB`);
-  if (draft.fileSize) parts.push(formatBytes(draft.fileSize));
-  els.reviewSubtitle.textContent = parts.filter(Boolean).join(' · ');
 
   els.fieldTitle.value = draft.title || '';
   els.fieldAuthors.value = draft.authors || '';
@@ -248,28 +276,67 @@ function openReviewModal(draft) {
   els.fieldTags.value = draft.tags || '';
   els.fieldComments.value = draft.comments || '';
 
-  els.metaSearchInput.value = [draft.title, draft.authors].filter(Boolean).join(' ');
+  const suggestions = draft.suggestions || [];
+  let autoEnriched = false;
+
+  if (isLocalDraft && suggestions.length > 0) {
+    const match = findBestSuggestion(draft, suggestions);
+    if (match) {
+      if (match.title && normalizeWords(match.title) === normalizeWords(els.fieldTitle.value)) {
+        els.fieldTitle.value = match.title;
+      }
+      if (!els.fieldAuthors.value && match.authors) {
+        els.fieldAuthors.value = match.authors;
+        autoEnriched = true;
+      }
+      if (!els.fieldPublisher.value && match.publisher) {
+        els.fieldPublisher.value = match.publisher;
+        autoEnriched = true;
+      }
+      if (!els.fieldDate.value && match.publishedDate) {
+        els.fieldDate.value = match.publishedDate;
+        autoEnriched = true;
+      }
+      if (!els.fieldIsbn.value && match.isbn) {
+        els.fieldIsbn.value = match.isbn;
+        autoEnriched = true;
+      }
+      if (!els.fieldTags.value && match.tags) {
+        els.fieldTags.value = match.tags;
+        autoEnriched = true;
+      }
+      if (!els.fieldComments.value && match.description) {
+        els.fieldComments.value = match.description;
+        autoEnriched = true;
+      }
+      if (!draft.embeddedCoverBytes && match.coverUrl) {
+        state.selectedCoverUrl = match.coverUrl;
+        autoEnriched = true;
+      }
+    }
+  }
+
+  const parts = [els.fieldTitle.value || draft.originalFilename];
+  if (draft.converted) parts.push(`${draft.originalExt} → EPUB`);
+  else if (draft.originalExt) parts.push(draft.originalExt);
+  if (draft.fileSize) parts.push(formatBytes(draft.fileSize));
+  if (autoEnriched) parts.push('Auto-formatted');
+  els.reviewSubtitle.textContent = parts.filter(Boolean).join(' · ');
+
+  els.metaSearchInput.value = [els.fieldTitle.value, els.fieldAuthors.value].filter(Boolean).join(' ');
   els.btnDiscardDraft.textContent = isLocalDraft ? 'Cancel' : 'Close';
   els.btnFinalize.textContent = isLocalDraft ? 'Queue for Kindle' : 'Save Changes';
 
-  const suggestions = draft.suggestions || [];
   if (draft.embeddedCoverBytes) {
     const blob = new Blob([draft.embeddedCoverBytes], { type: draft.embeddedCoverMime || 'image/jpeg' });
     state.previewObjectUrl = URL.createObjectURL(blob);
     setPreviewCover(state.previewObjectUrl);
+  } else if (state.selectedCoverUrl) {
+    setPreviewCover(state.selectedCoverUrl);
   } else if (draft.hasCover && draft.coverUrl) {
     setPreviewCover(draft.coverUrl);
   } else {
-    const firstWithCover = suggestions.find((s) => s.coverUrl);
-    if (firstWithCover) {
-      state.selectedCoverUrl = firstWithCover.coverUrl;
-      setPreviewCover(firstWithCover.coverUrl);
-      if (!els.fieldComments.value && firstWithCover.description) {
-        els.fieldComments.value = firstWithCover.description;
-      }
-    } else {
-      setPreviewCover('');
-    }
+    setPreviewCover('');
   }
 
   renderSuggestions(suggestions);

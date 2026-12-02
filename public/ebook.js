@@ -1,28 +1,171 @@
 const TEXT_DECODER_UTF8 = new TextDecoder('utf-8');
 const TEXT_DECODER_WIN1252 = new TextDecoder('windows-1252');
 
-export function parseFilenameFallback(originalName) {
-  const dotIdx = originalName.lastIndexOf('.');
-  const base = dotIdx > 0 ? originalName.slice(0, dotIdx) : originalName;
-  const cleaned = base
+const JUNK_SEGMENT_RE =
+  /anna['’`]?s\s*archive|z-?lib(?:rary)?|libgen|library\s*genesis|oceanofpdf|welib|chenjin5|epub\s*bud|ebook3000|pdfdrive|calibre\s+library|\bhttps?:\/\/|\bwww\.|\b[a-z0-9-]+(?:\.|_)(?:com|org|net|io|cc|me|info|xyz|cn|ru)\b/i;
+const HASH_RE = /^[a-f0-9]{24,}$/i;
+const EMBEDDED_HASH_RE = /\b[a-f0-9]{24,}\b/i;
+const YEAR_ONLY_RE = /^(1[5-9]\d{2}|20\d{2})$/;
+const TRAILING_YEAR_RE = /[,(\s]+(1[5-9]\d{2}|20\d{2})\)?$/;
+
+function cleanSegmentText(str) {
+  return String(str || '')
     .replace(/[_]+/g, ' ')
-    .replace(/\[[^\]]*\]|\([^)]*(?:z-lib|libgen|anna|epub|mobi|retail|v\d)[^)]*\)/gi, '')
+    .replace(/\[[^\]]*\]/g, '')
+    .replace(/\([^)]*(?:z-?lib|libgen|anna|epub|mobi|azw3|retail|convert|calibre|v\d)[^)]*\)/gi, '')
     .replace(/\s+/g, ' ')
     .trim();
+}
 
+function isJunkMetadataValue(val) {
+  const s = String(val || '').trim();
+  if (!s) return true;
+  if (/^(?:unknown|anonymous|n\/a|none|calibre)$/i.test(s)) return true;
+  if (HASH_RE.test(s) || EMBEDDED_HASH_RE.test(s)) return true;
+  if (JUNK_SEGMENT_RE.test(s)) return true;
+  return false;
+}
+
+function normalizeIsbnCandidate(str) {
+  const compact = String(str || '').replace(/^isbn[:\s-]*/i, '').replace(/[-\s]/g, '');
+  if (/^(?:97[89])?\d{9}[\dXx]$/.test(compact)) {
+    return compact.toUpperCase();
+  }
+  return '';
+}
+
+/**
+ * Parse messy filenames (including Anna's Archive / Z-Lib `--`-separated patterns)
+ * into clean title, author, year, publisher, and ISBN.
+ */
+export function parseFilenameFallback(originalName) {
+  const raw = String(originalName || '');
+  const lastDot = raw.lastIndexOf('.');
+  const hasKnownExt =
+    lastDot > 0 && /\.(?:epub|mobi|azw3?|fb2|txt|pdf)$/i.test(raw.slice(lastDot));
+  const base = hasKnownExt ? raw.slice(0, lastDot) : raw;
+
+  let publishedDate = '';
+  let isbn = '';
+
+  // Extract year/ISBN hints from brackets before stripping them
+  for (const m of base.matchAll(/[[(]([^\]()]+)[\])]/g)) {
+    const inner = m[1].trim();
+    if (!publishedDate && YEAR_ONLY_RE.test(inner)) {
+      publishedDate = inner;
+    } else if (!isbn) {
+      const maybeIsbn = normalizeIsbnCandidate(inner);
+      if (maybeIsbn) isbn = maybeIsbn;
+    }
+  }
+
+  // Handle `--` delimited filenames (e.g. "Title -- Author -- 2006 -- site -- hash -- Anna’s Archive")
+  if (/\s--\s/.test(base)) {
+    const rawParts = base.split(/\s+--\s+/).map((p) => p.trim()).filter(Boolean);
+    const cleanParts = [];
+
+    for (const part of rawParts) {
+      if (HASH_RE.test(part) || EMBEDDED_HASH_RE.test(part)) continue;
+      if (JUNK_SEGMENT_RE.test(part)) continue;
+
+      if (YEAR_ONLY_RE.test(part)) {
+        if (!publishedDate) publishedDate = part;
+        continue;
+      }
+
+      const maybeIsbn = normalizeIsbnCandidate(part);
+      if (maybeIsbn) {
+        if (!isbn) isbn = maybeIsbn;
+        continue;
+      }
+
+      let cleanedPart = cleanSegmentText(part);
+      if (!cleanedPart || JUNK_SEGMENT_RE.test(cleanedPart)) continue;
+
+      const trailingYear = cleanedPart.match(TRAILING_YEAR_RE);
+      if (trailingYear) {
+        if (!publishedDate) publishedDate = trailingYear[1];
+        cleanedPart = cleanedPart.replace(TRAILING_YEAR_RE, '').trim();
+      }
+
+      if (cleanedPart) cleanParts.push(cleanedPart);
+    }
+
+    return {
+      title: cleanParts[0] || 'Untitled Book',
+      author: cleanParts[1] || '',
+      publisher: cleanParts[2] || '',
+      publishedDate,
+      isbn
+    };
+  }
+
+  const cleaned = cleanSegmentText(base);
   if (cleaned.includes(' - ')) {
     const parts = cleaned.split(' - ').map((s) => s.trim()).filter(Boolean);
     if (parts.length >= 2) {
       return {
         author: parts[0],
-        title: parts.slice(1).join(' - ')
+        title: parts.slice(1).join(' - '),
+        publisher: '',
+        publishedDate,
+        isbn
       };
     }
   }
 
   return {
     title: cleaned || 'Untitled Book',
-    author: ''
+    author: '',
+    publisher: '',
+    publishedDate,
+    isbn
+  };
+}
+
+function sanitizeExtractedMetadata(rawMeta, filename) {
+  const fallback = parseFilenameFallback(filename);
+  let title = String(rawMeta.title || '').trim();
+  let authors = String(rawMeta.authors || '').trim();
+  let publisher = String(rawMeta.publisher || '').trim();
+  let publishedDate = String(rawMeta.publishedDate || '').trim();
+  let isbn = String(rawMeta.isbn || '').trim();
+
+  if (/\s--\s/.test(title)) {
+    const fromTitle = parseFilenameFallback(title);
+    title = fromTitle.title;
+    if (!authors || isJunkMetadataValue(authors)) authors = fromTitle.author;
+    if (!publisher || isJunkMetadataValue(publisher)) publisher = fromTitle.publisher;
+    if (!publishedDate) publishedDate = fromTitle.publishedDate;
+    if (!isbn) isbn = fromTitle.isbn;
+  } else if (isJunkMetadataValue(title)) {
+    title = fallback.title;
+  } else {
+    title = cleanSegmentText(title) || fallback.title;
+  }
+
+  if (isJunkMetadataValue(authors)) {
+    authors = fallback.author;
+  } else {
+    authors = cleanSegmentText(authors);
+  }
+
+  if (isJunkMetadataValue(publisher)) {
+    publisher = fallback.publisher;
+  } else {
+    publisher = cleanSegmentText(publisher);
+  }
+
+  if (!publishedDate) publishedDate = fallback.publishedDate;
+  if (!isbn) isbn = fallback.isbn;
+
+  return {
+    ...rawMeta,
+    title: title || 'Untitled Book',
+    authors,
+    publisher,
+    publishedDate,
+    isbn
   };
 }
 
@@ -196,18 +339,21 @@ export async function parseEpub(arrayBuffer, filename, JSZipLib) {
   const rawAuthor = creators.join(', ');
 
   return {
-    metadata: {
-      title: !rawTitle || /^unknown$/i.test(rawTitle) ? fallback.title : rawTitle,
-      authors: !rawAuthor || /^unknown$/i.test(rawAuthor) ? fallback.author : rawAuthor,
-      comments: descriptions[0] || '',
-      publisher: publishers[0] || '',
-      publishedDate: dates[0] ? dates[0].slice(0, 10) : '',
-      language: languages[0] || '',
-      tags: subjects.slice(0, 8).join(', '),
-      isbn,
-      series,
-      seriesIndex
-    },
+    metadata: sanitizeExtractedMetadata(
+      {
+        title: rawTitle,
+        authors: rawAuthor,
+        comments: descriptions[0] || '',
+        publisher: publishers[0] || '',
+        publishedDate: dates[0] ? dates[0].slice(0, 10) : '',
+        language: languages[0] || '',
+        tags: subjects.slice(0, 8).join(', '),
+        isbn,
+        series,
+        seriesIndex
+      },
+      filename
+    ),
     coverBytes,
     coverMime
   };
@@ -459,6 +605,8 @@ export async function parseAndConvertMobi(arrayBuffer, filename, JSZipLib) {
   }
 
   // Extract cover & embedded images
+  const cleanMetadata = sanitizeExtractedMetadata(metadata, filename);
+
   const images = [];
   for (let idx = firstImageIndex; idx < numRecords; idx++) {
     const imgBytes = bytes.subarray(recordOffsets[idx], recordOffsets[idx + 1]);
@@ -485,7 +633,7 @@ export async function parseAndConvertMobi(arrayBuffer, filename, JSZipLib) {
   if (encryption !== 0 || (compression !== 1 && compression !== 2)) {
     return {
       passthroughMobi: true,
-      metadata,
+      metadata: cleanMetadata,
       coverBytes: coverImg?.bytes || null,
       coverMime: coverImg?.mime || '',
       epubBytes: null
@@ -550,7 +698,7 @@ export async function parseAndConvertMobi(arrayBuffer, filename, JSZipLib) {
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml">
 <head>
-  <title>${escapeXml(metadata.title)}</title>
+  <title>${escapeXml(cleanMetadata.title)}</title>
   <style>
     body { font-family: serif; line-height: 1.5; margin: 1em; }
     img { max-width: 100%; height: auto; }
@@ -566,10 +714,10 @@ ${bodyInner}
   const ncxXml = `<?xml version="1.0" encoding="UTF-8"?>
 <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
   <head><meta name="dtb:uid" content="${escapeXml(bookId)}"/></head>
-  <docTitle><text>${escapeXml(metadata.title)}</text></docTitle>
+  <docTitle><text>${escapeXml(cleanMetadata.title)}</text></docTitle>
   <navMap>
     <navPoint id="nav-1" playOrder="1">
-      <navLabel><text>${escapeXml(metadata.title)}</text></navLabel>
+      <navLabel><text>${escapeXml(cleanMetadata.title)}</text></navLabel>
       <content src="book.xhtml"/>
     </navPoint>
   </navMap>
@@ -580,9 +728,9 @@ ${bodyInner}
 <package xmlns="http://www.idpf.org/2007/opf" unique-identifier="bookid" version="2.0">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">
     <dc:identifier id="bookid">${escapeXml(bookId)}</dc:identifier>
-    <dc:title>${escapeXml(metadata.title)}</dc:title>
-    <dc:creator>${escapeXml(metadata.authors || 'Unknown Author')}</dc:creator>
-    <dc:language>${escapeXml(metadata.language || 'en')}</dc:language>
+    <dc:title>${escapeXml(cleanMetadata.title)}</dc:title>
+    <dc:creator>${escapeXml(cleanMetadata.authors || 'Unknown Author')}</dc:creator>
+    <dc:language>${escapeXml(cleanMetadata.language || 'en')}</dc:language>
   </metadata>
   <manifest>
     <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
@@ -604,7 +752,7 @@ ${imageManifest}
 
   return {
     passthroughMobi: false,
-    metadata,
+    metadata: cleanMetadata,
     coverBytes: coverImg?.bytes || null,
     coverMime: coverImg?.mime || '',
     epubBytes

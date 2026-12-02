@@ -71,10 +71,50 @@ async function makeSampleEpub() {
   return await zip.generateAsync({ type: 'uint8array' });
 }
 
-test('parseFilenameFallback cleans filename metadata', () => {
+test('parseFilenameFallback cleans single-dash and Anna’s Archive filenames', () => {
   const res = parseFilenameFallback('Frank Herbert - Dune [z-lib.org].epub');
   assert.equal(res.author, 'Frank Herbert');
   assert.equal(res.title, 'Dune');
+
+  const anna = parseFilenameFallback(
+    'The Da Vinci Code -- Dan Brown -- 2006 -- chenjin5_com 万千书友聚集地 -- b3756c46525fac3389c400adc89e8adc -- Anna’s Archive.epub'
+  );
+  assert.equal(anna.title, 'The Da Vinci Code');
+  assert.equal(anna.author, 'Dan Brown');
+  assert.equal(anna.publishedDate, '2006');
+  assert.equal(anna.publisher, '');
+
+  const pubAndIsbn = parseFilenameFallback(
+    'Dune -- Frank Herbert -- Chilton Books, 1965 -- 9780441172719 -- a1b2c3d4e5f60718293a4b5c6d7e8f90 -- Anna\'s Archive.epub'
+  );
+  assert.equal(pubAndIsbn.title, 'Dune');
+  assert.equal(pubAndIsbn.author, 'Frank Herbert');
+  assert.equal(pubAndIsbn.publisher, 'Chilton Books');
+  assert.equal(pubAndIsbn.publishedDate, '1965');
+  assert.equal(pubAndIsbn.isbn, '9780441172719');
+});
+
+test('parseEpub sanitizes messy internal OPF metadata using filename', async () => {
+  const zip = new JSZip();
+  zip.file('mimetype', 'application/epub+zip', { compression: 'STORE' });
+  zip.file(
+    'META-INF/container.xml',
+    `<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`
+  );
+  zip.file(
+    'content.opf',
+    `<?xml version="1.0" encoding="utf-8"?><package xmlns="http://www.idpf.org/2007/opf" unique-identifier="uid" version="2.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="uid">urn:uuid:1</dc:identifier><dc:title>The Da Vinci Code -- Dan Brown -- Anna's Archive</dc:title><dc:creator>Unknown</dc:creator><dc:publisher>chenjin5_com</dc:publisher></metadata><manifest/><spine/></package>`
+  );
+  const bytes = await zip.generateAsync({ type: 'uint8array' });
+  const parsed = await parseEpub(
+    bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+    'The Da Vinci Code -- Dan Brown -- 2006 -- Anna’s Archive.epub',
+    JSZip
+  );
+  assert.equal(parsed.metadata.title, 'The Da Vinci Code');
+  assert.equal(parsed.metadata.authors, 'Dan Brown');
+  assert.equal(parsed.metadata.publisher, '');
+  assert.equal(parsed.metadata.publishedDate, '2006');
 });
 
 test('pure-JS parseEpub and updateEpub embed metadata and cover cleanly', async () => {
