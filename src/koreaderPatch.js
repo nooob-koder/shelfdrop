@@ -59,7 +59,7 @@ userpatch.registerPatchPluginFunc("opds", function(OPDS)
     local lfs = require("libs/libkoreader-lfs")
     local ltn12 = require("ltn12")
     local socketutil = require("socketutil")
-    local _ = require("gettext")
+    local gettext = require("gettext")
 
     local SEEN_FILE = DataStorage:getSettingsDir() .. "/kindrop_seen.txt"
 
@@ -129,7 +129,7 @@ userpatch.registerPatchPluginFunc("opds", function(OPDS)
         if syncing then return end
         if not NetworkMgr:isConnected() then
             if manual then
-                UIManager:show(InfoMessage:new({ text = _("KinDrop: Wi-Fi is not connected."), timeout = 2 }))
+                UIManager:show(InfoMessage:new({ text = gettext("KinDrop: Wi-Fi is not connected."), timeout = 2 }))
             end
             return
         end
@@ -144,12 +144,12 @@ userpatch.registerPatchPluginFunc("opds", function(OPDS)
 
         local ok_err, err = pcall(function()
             local chunks = {}
-            local _, code = request_url(OPDS_URL, ltn12.sink.table(chunks))
+            local _feed_ok, code = request_url(OPDS_URL, ltn12.sink.table(chunks))
             if tonumber(code) ~= 200 then
                 logger.warn("KinDrop OPDS fetch failed:", code)
                 if manual then
                     UIManager:show(InfoMessage:new({
-                        text = string.format(_("KinDrop sync failed (HTTP %s)"), tostring(code)),
+                        text = string.format(gettext("KinDrop sync failed (HTTP %s)"), tostring(code)),
                         timeout = 3,
                     }))
                 end
@@ -178,7 +178,7 @@ userpatch.registerPatchPluginFunc("opds", function(OPDS)
                         local tmp_path = dest_path .. ".tmp"
                         local file = io.open(tmp_path, "wb")
                         if file then
-                            local _, dl_code = request_url(acq_link, ltn12.sink.file(file))
+                            local _dl_ok, dl_code = request_url(acq_link, ltn12.sink.file(file))
                             if tonumber(dl_code) == 200 and (lfs.attributes(tmp_path, "size") or 0) > 0 then
                                 os.remove(dest_path)
                                 os.rename(tmp_path, dest_path)
@@ -198,12 +198,12 @@ userpatch.registerPatchPluginFunc("opds", function(OPDS)
                     FileManager.instance:onRefresh()
                 end
                 UIManager:show(InfoMessage:new({
-                    text = string.format(_("KinDrop synced %d item(s) to Books/KinDrop/"), downloaded),
+                    text = string.format(gettext("KinDrop synced %d item(s) to Books/KinDrop/"), downloaded),
                     timeout = 3,
                 }))
             elseif manual then
                 UIManager:show(InfoMessage:new({
-                    text = _("KinDrop: already up to date."),
+                    text = gettext("KinDrop: already up to date."),
                     timeout = 2,
                 }))
             end
@@ -214,7 +214,7 @@ userpatch.registerPatchPluginFunc("opds", function(OPDS)
             logger.warn("KinDrop sync error:", err)
             if manual then
                 UIManager:show(InfoMessage:new({
-                    text = string.format(_("KinDrop error: %s"), tostring(err)),
+                    text = string.format(gettext("KinDrop error: %s"), tostring(err)),
                     timeout = 4,
                 }))
             end
@@ -253,7 +253,7 @@ userpatch.registerPatchPluginFunc("opds", function(OPDS)
     function OPDS:addToMainMenu(menu_items)
         if orig_menu then orig_menu(self, menu_items) end
         menu_items.kindrop_sync = {
-            text = _("KinDrop: Sync now"),
+            text = gettext("KinDrop: Sync now"),
             sorting_hint = "search",
             callback = function()
                 sync_kindrop(true)
