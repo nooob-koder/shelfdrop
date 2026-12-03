@@ -28,6 +28,7 @@ function mapBookFromDb(row) {
     seriesIndex: row.series_index || '',
     downloadCount: Number(row.download_count || 0),
     fileDeleted: Boolean(row.file_deleted),
+    isNews: Boolean(row.is_news),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     deliveredAt: row.delivered_at || null,
@@ -35,6 +36,8 @@ function mapBookFromDb(row) {
     deletedAt: row.deleted_at || null
   };
 }
+
+const DEFAULT_NEWS_TOPICS = ['india', 'delhi', 'world', 'tech', 'science', 'health', 'entertainment'];
 
 class SupabaseBookStore {
   constructor() {
@@ -67,7 +70,13 @@ class SupabaseBookStore {
     const row = data || {
       opds_passcode: '',
       auto_delete_after_transfer: true,
-      auto_delete_delay_seconds: config.autoDeleteSeconds
+      auto_delete_delay_seconds: config.autoDeleteSeconds,
+      news_enabled: true,
+      news_topics: DEFAULT_NEWS_TOPICS,
+      news_custom_queries: [],
+      news_include_images: true,
+      news_max_per_topic: 4,
+      news_last_generated_at: null
     };
 
     const envAuthActive = Boolean(config.opdsPass || config.opdsUser);
@@ -75,6 +84,12 @@ class SupabaseBookStore {
       opdsPasscode: row.opds_passcode || '',
       autoDeleteAfterTransfer: row.auto_delete_after_transfer !== false,
       autoDeleteDelaySeconds: Number(row.auto_delete_delay_seconds ?? config.autoDeleteSeconds),
+      newsEnabled: row.news_enabled !== false,
+      newsTopics: Array.isArray(row.news_topics) ? row.news_topics : DEFAULT_NEWS_TOPICS,
+      newsCustomQueries: Array.isArray(row.news_custom_queries) ? row.news_custom_queries : [],
+      newsIncludeImages: row.news_include_images !== false,
+      newsMaxPerTopic: Number(row.news_max_per_topic ?? 4),
+      newsLastGeneratedAt: row.news_last_generated_at || null,
       envAuthActive,
       authEnabled: envAuthActive || Boolean(row.opds_passcode)
     };
@@ -96,6 +111,26 @@ class SupabaseBookStore {
         typeof patch.autoDeleteDelaySeconds === 'number' && Number.isFinite(patch.autoDeleteDelaySeconds)
           ? Math.max(0, Math.min(604800, Math.round(patch.autoDeleteDelaySeconds)))
           : current.autoDeleteDelaySeconds,
+      news_enabled:
+        typeof patch.newsEnabled === 'boolean' ? patch.newsEnabled : current.newsEnabled,
+      news_topics: Array.isArray(patch.newsTopics)
+        ? patch.newsTopics.map((t) => String(t).trim()).filter(Boolean).slice(0, 12)
+        : current.newsTopics,
+      news_custom_queries: Array.isArray(patch.newsCustomQueries)
+        ? patch.newsCustomQueries.map((q) => String(q).trim()).filter(Boolean).slice(0, 8)
+        : current.newsCustomQueries,
+      news_include_images:
+        typeof patch.newsIncludeImages === 'boolean'
+          ? patch.newsIncludeImages
+          : current.newsIncludeImages,
+      news_max_per_topic:
+        typeof patch.newsMaxPerTopic === 'number' && Number.isFinite(patch.newsMaxPerTopic)
+          ? Math.max(1, Math.min(8, Math.round(patch.newsMaxPerTopic)))
+          : current.newsMaxPerTopic,
+      news_last_generated_at:
+        typeof patch.newsLastGeneratedAt === 'string'
+          ? patch.newsLastGeneratedAt
+          : current.newsLastGeneratedAt,
       updated_at: new Date().toISOString()
     };
 
@@ -248,6 +283,7 @@ class SupabaseBookStore {
       series_index: book.seriesIndex || '',
       download_count: 0,
       file_deleted: false,
+      is_news: Boolean(book.isNews),
       created_at: now,
       updated_at: now
     };
@@ -306,6 +342,38 @@ class SupabaseBookStore {
 
     if (error) throw new Error(error.message);
     return mapBookFromDb(data);
+  }
+
+  async uploadBuffer(objectPath, buffer, contentType) {
+    const { error } = await this.client.storage
+      .from(this.bucket)
+      .upload(objectPath, buffer, {
+        contentType,
+        upsert: true
+      });
+    if (error) throw new Error(error.message);
+  }
+
+  async replacePreviousNewsEditions() {
+    const { data: oldEditions } = await this.client
+      .from('shelfdrop_books')
+      .select('id, storage_path, cover_path')
+      .eq('is_news', true)
+      .eq('status', 'queued')
+      .eq('file_deleted', false);
+
+    if (oldEditions && oldEditions.length > 0) {
+      const paths = [];
+      for (const row of oldEditions) {
+        if (row.storage_path) paths.push(row.storage_path);
+        if (row.cover_path) paths.push(row.cover_path);
+      }
+      await this.removeStorageFiles(paths);
+      await this.client
+        .from('shelfdrop_books')
+        .delete()
+        .in('id', oldEditions.map((r) => r.id));
+    }
   }
 
   async createSignedDownloadUrl(objectPath, expiresInSeconds = 120) {
@@ -404,7 +472,13 @@ class InMemoryBookStore {
     this.settings = {
       opdsPasscode: '',
       autoDeleteAfterTransfer: true,
-      autoDeleteDelaySeconds: config.autoDeleteSeconds
+      autoDeleteDelaySeconds: config.autoDeleteSeconds,
+      newsEnabled: true,
+      newsTopics: [...DEFAULT_NEWS_TOPICS],
+      newsCustomQueries: [],
+      newsIncludeImages: true,
+      newsMaxPerTopic: 4,
+      newsLastGeneratedAt: null
     };
     this.books = new Map();
     this.files = new Map();
@@ -436,6 +510,16 @@ class InMemoryBookStore {
     }
     if (typeof patch.autoDeleteDelaySeconds === 'number' && Number.isFinite(patch.autoDeleteDelaySeconds)) {
       this.settings.autoDeleteDelaySeconds = Math.max(0, Math.min(604800, Math.round(patch.autoDeleteDelaySeconds)));
+    }
+    if (typeof patch.newsEnabled === 'boolean') this.settings.newsEnabled = patch.newsEnabled;
+    if (Array.isArray(patch.newsTopics)) this.settings.newsTopics = patch.newsTopics;
+    if (Array.isArray(patch.newsCustomQueries)) this.settings.newsCustomQueries = patch.newsCustomQueries;
+    if (typeof patch.newsIncludeImages === 'boolean') this.settings.newsIncludeImages = patch.newsIncludeImages;
+    if (typeof patch.newsMaxPerTopic === 'number' && Number.isFinite(patch.newsMaxPerTopic)) {
+      this.settings.newsMaxPerTopic = Math.max(1, Math.min(8, Math.round(patch.newsMaxPerTopic)));
+    }
+    if (typeof patch.newsLastGeneratedAt === 'string') {
+      this.settings.newsLastGeneratedAt = patch.newsLastGeneratedAt;
     }
     return this.getSettings();
   }
@@ -499,6 +583,7 @@ class InMemoryBookStore {
       seriesIndex: book.seriesIndex || '',
       downloadCount: 0,
       fileDeleted: false,
+      isNews: Boolean(book.isNews),
       createdAt: now,
       updatedAt: now,
       deliveredAt: null,
@@ -518,6 +603,20 @@ class InMemoryBookStore {
 
   putMemoryFile(pathKey, buffer, contentType) {
     this.files.set(pathKey, { buffer, contentType });
+  }
+
+  async uploadBuffer(objectPath, buffer, contentType) {
+    this.putMemoryFile(objectPath, Buffer.from(buffer), contentType);
+  }
+
+  async replacePreviousNewsEditions() {
+    for (const [id, b] of this.books.entries()) {
+      if (b.isNews && b.status === 'queued' && !b.fileDeleted) {
+        this.files.delete(b.storagePath);
+        this.files.delete(b.coverPath);
+        this.books.delete(id);
+      }
+    }
   }
 
   getMemoryFile(pathKey) {

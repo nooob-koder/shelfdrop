@@ -2,7 +2,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { config } from './config.js';
+import { buildKoreaderAutosyncLua } from './koreaderPatch.js';
 import { fetchCoverBuffer, searchBookMetadata } from './metadataSearch.js';
+import { buildMorningPaperEpub, NEWS_TOPICS } from './newsDigest.js';
 import { createOpdsRouter, getRequestBaseUrl } from './opds.js';
 import { store } from './store.js';
 
@@ -34,6 +36,7 @@ function toPublicBook(book) {
     coverUrl: hasCover ? `/api/books/${book.id}/cover?t=${encodeURIComponent(book.updatedAt)}` : '',
     downloadCount: book.downloadCount || 0,
     fileDeleted: Boolean(book.fileDeleted),
+    isNews: Boolean(book.isNews),
     createdAt: book.createdAt,
     updatedAt: book.updatedAt,
     deliveredAt: book.deliveredAt || null,
@@ -275,6 +278,126 @@ export function createApp() {
       res.setHeader('Content-Type', contentType);
       res.setHeader('Cache-Control', 'public, max-age=3600');
       return res.send(buffer);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  async function generateAndQueueNews(overrides = {}) {
+    const settings = await store.getSettings();
+    const topics = Array.isArray(overrides.topics) ? overrides.topics : settings.newsTopics;
+    const customQueries = Array.isArray(overrides.customQueries)
+      ? overrides.customQueries
+      : settings.newsCustomQueries;
+    const includeImages =
+      typeof overrides.includeImages === 'boolean'
+        ? overrides.includeImages
+        : settings.newsIncludeImages;
+    const maxPerTopic =
+      typeof overrides.maxPerTopic === 'number'
+        ? overrides.maxPerTopic
+        : settings.newsMaxPerTopic;
+
+    const edition = await buildMorningPaperEpub({
+      topics,
+      customQueries,
+      includeImages,
+      maxPerTopic
+    });
+
+    const bookId = store.createId();
+    const storagePath = `books/${bookId}.epub`;
+    const coverPath = `covers/${bookId}.png`;
+
+    await store.replacePreviousNewsEditions();
+    await store.uploadBuffer(storagePath, edition.epubBytes, 'application/epub+zip');
+    await store.uploadBuffer(coverPath, edition.coverPng, 'image/png');
+
+    const book = await store.createBook({
+      id: bookId,
+      originalFilename: `${edition.title}.epub`,
+      originalExt: 'NEWS',
+      converted: false,
+      fileExt: 'epub',
+      mimeType: 'application/epub+zip',
+      storagePath,
+      coverPath,
+      coverMime: 'image/png',
+      fileSize: edition.epubBytes.byteLength,
+      title: edition.title,
+      authors: edition.authors,
+      comments: edition.comments,
+      tags: edition.tags,
+      language: 'en',
+      isNews: true
+    });
+
+    await store.updateSettings({
+      newsLastGeneratedAt: new Date().toISOString()
+    });
+
+    return {
+      book: toPublicBook(book),
+      totalArticles: edition.totalArticles,
+      sectionCount: edition.sectionCount
+    };
+  }
+
+  app.get('/api/news/config', async (req, res, next) => {
+    try {
+      const settings = await store.getSettings();
+      res.json({
+        topics: NEWS_TOPICS.map(({ id, label, description }) => ({ id, label, description })),
+        settings
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/news/generate', async (req, res, next) => {
+    try {
+      const result = await generateAndQueueNews(req.body || {});
+      res.status(201).json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/news/cron', async (req, res, next) => {
+    try {
+      const cronSecret = process.env.CRON_SECRET;
+      if (cronSecret) {
+        const auth = req.headers.authorization || '';
+        if (auth !== `Bearer ${cronSecret}`) {
+          return res.status(401).json({ error: 'Unauthorized cron call' });
+        }
+      }
+
+      const settings = await store.getSettings();
+      if (!settings.newsEnabled) {
+        return res.json({ ok: true, skipped: 'Morning Paper disabled in preferences' });
+      }
+
+      const result = await generateAndQueueNews();
+      return res.json({ ok: true, ...result });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/koreader-patch', async (req, res, next) => {
+    try {
+      const settings = await store.getSettings();
+      const baseUrl = getRequestBaseUrl(req);
+      const lua = buildKoreaderAutosyncLua({
+        baseUrl,
+        opdsPasscode: settings.opdsPasscode || ''
+      });
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="2-kindrop-autosync.lua"');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(lua);
     } catch (err) {
       next(err);
     }

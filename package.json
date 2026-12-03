@@ -13,8 +13,12 @@
     "node": ">=20.0.0"
   },
   "dependencies": {
+    "@mozilla/readability": "^0.6.0",
     "@supabase/supabase-js": "^2.120.0",
     "express": "^4.21.2",
-    "jszip": "^3.10.2"
+    "fast-xml-parser": "^5.12.1",
+    "google-news-url-decoder": "^1.2.2",
+    "jszip": "^3.10.2",
+    "linkedom": "^0.18.15"
   }
 }

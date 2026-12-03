@@ -61,12 +61,29 @@ const els = {
   settingPasscode: document.getElementById('setting-passcode'),
   settingEnvNote: document.getElementById('setting-env-note'),
 
+  newsSummaryText: document.getElementById('news-summary-text'),
+  btnNewsConfig: document.getElementById('btn-news-config'),
+  btnNewsGenerate: document.getElementById('btn-news-generate'),
+  newsModal: document.getElementById('news-modal'),
+  btnCloseNews: document.getElementById('btn-close-news'),
+  newsForm: document.getElementById('news-form'),
+  newsEnabled: document.getElementById('news-enabled'),
+  newsTopicsGrid: document.getElementById('news-topics-grid'),
+  newsCustomInput: document.getElementById('news-custom-input'),
+  btnAddCustomTopic: document.getElementById('btn-add-custom-topic'),
+  newsCustomList: document.getElementById('news-custom-list'),
+  newsIncludeImages: document.getElementById('news-include-images'),
+  newsMaxPerTopic: document.getElementById('news-max-per-topic'),
+
   toast: document.getElementById('toast')
 };
 
 const state = {
   books: [],
   health: null,
+  newsTopicsCatalog: [],
+  selectedNewsTopics: new Set(['india', 'delhi', 'world', 'tech', 'science', 'health', 'entertainment']),
+  customNewsTopics: [],
   activeDraft: null, // either local draft or existing queued book being edited
   selectedCoverUrl: '',
   customCoverData: null, // { bytes: Uint8Array, mime: string, previewUrl: string }
@@ -546,6 +563,13 @@ function renderBooks() {
     }
     metaRow.appendChild(statusBadge);
 
+    if (book.isNews) {
+      const newsBadge = document.createElement('span');
+      newsBadge.className = 'badge badge-news';
+      newsBadge.textContent = 'Morning Paper';
+      metaRow.appendChild(newsBadge);
+    }
+
     if (book.converted) {
       const convBadge = document.createElement('span');
       convBadge.className = 'badge';
@@ -638,8 +662,74 @@ async function loadHealth() {
     els.connectAuthNote.textContent = s.authEnabled
       ? 'Enter any username (e.g. "kindle") and your OPDS passcode when KOReader asks.'
       : 'Leave username & password blank (or set an optional passcode in Settings).';
+
+    updateNewsSummary(s);
   } catch {
     // ignore
+  }
+}
+
+function updateNewsSummary(s) {
+  if (!s) return;
+  const topicCount = (s.newsTopics?.length || 0) + (s.newsCustomQueries?.length || 0);
+  const scheduleText = s.newsEnabled !== false ? 'Daily at 7:00 AM IST' : 'Manual only';
+  els.newsSummaryText.textContent = `${scheduleText} · ${topicCount} ${topicCount === 1 ? 'topic' : 'topics'} active`;
+}
+
+function renderNewsTopicChips() {
+  els.newsTopicsGrid.replaceChildren();
+  for (const t of state.newsTopicsCatalog) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `topic-chip${state.selectedNewsTopics.has(t.id) ? ' active' : ''}`;
+    btn.textContent = t.label;
+    btn.title = t.description;
+    btn.addEventListener('click', () => {
+      if (state.selectedNewsTopics.has(t.id)) {
+        state.selectedNewsTopics.delete(t.id);
+      } else {
+        state.selectedNewsTopics.add(t.id);
+      }
+      renderNewsTopicChips();
+    });
+    els.newsTopicsGrid.appendChild(btn);
+  }
+}
+
+function renderCustomNewsChips() {
+  els.newsCustomList.replaceChildren();
+  for (const q of state.customNewsTopics) {
+    const chip = document.createElement('span');
+    chip.className = 'custom-chip';
+    chip.appendChild(document.createTextNode(q));
+    const rm = document.createElement('button');
+    rm.type = 'button';
+    rm.textContent = '×';
+    rm.setAttribute('aria-label', `Remove ${q}`);
+    rm.addEventListener('click', () => {
+      state.customNewsTopics = state.customNewsTopics.filter((item) => item !== q);
+      renderCustomNewsChips();
+    });
+    chip.appendChild(rm);
+    els.newsCustomList.appendChild(chip);
+  }
+}
+
+async function openNewsModal() {
+  try {
+    const data = await apiJson('/api/news/config');
+    state.newsTopicsCatalog = data.topics || [];
+    const s = data.settings || {};
+    state.selectedNewsTopics = new Set(s.newsTopics || []);
+    state.customNewsTopics = [...(s.newsCustomQueries || [])];
+    els.newsEnabled.checked = s.newsEnabled !== false;
+    els.newsIncludeImages.checked = s.newsIncludeImages !== false;
+    els.newsMaxPerTopic.value = String(s.newsMaxPerTopic || 4);
+    renderNewsTopicChips();
+    renderCustomNewsChips();
+    els.newsModal.classList.remove('hidden');
+  } catch (err) {
+    showToast(err.message);
   }
 }
 
@@ -922,13 +1012,74 @@ els.settingsForm.addEventListener('submit', async (e) => {
   }
 });
 
-for (const backdrop of [els.reviewModal, els.connectModal, els.settingsModal]) {
+for (const backdrop of [els.reviewModal, els.connectModal, els.settingsModal, els.newsModal]) {
   backdrop.addEventListener('click', (e) => {
     if (e.target === backdrop) {
       backdrop.classList.add('hidden');
     }
   });
 }
+
+els.btnNewsConfig.addEventListener('click', openNewsModal);
+
+els.btnCloseNews.addEventListener('click', () => {
+  els.newsModal.classList.add('hidden');
+});
+
+els.btnAddCustomTopic.addEventListener('click', () => {
+  const val = els.newsCustomInput.value.trim();
+  if (!val) return;
+  if (!state.customNewsTopics.includes(val)) {
+    state.customNewsTopics.push(val);
+    renderCustomNewsChips();
+  }
+  els.newsCustomInput.value = '';
+});
+
+els.newsCustomInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    els.btnAddCustomTopic.click();
+  }
+});
+
+els.newsForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    const res = await apiJson('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        newsEnabled: els.newsEnabled.checked,
+        newsTopics: [...state.selectedNewsTopics],
+        newsCustomQueries: state.customNewsTopics,
+        newsIncludeImages: els.newsIncludeImages.checked,
+        newsMaxPerTopic: Number(els.newsMaxPerTopic.value)
+      })
+    });
+    updateNewsSummary(res.settings);
+    els.newsModal.classList.add('hidden');
+    showToast('Morning Paper topics saved');
+  } catch (err) {
+    showToast(err.message);
+  }
+});
+
+els.btnNewsGenerate.addEventListener('click', async () => {
+  els.btnNewsGenerate.disabled = true;
+  const origText = els.btnNewsGenerate.textContent;
+  els.btnNewsGenerate.textContent = 'Building…';
+  try {
+    const res = await apiJson('/api/news/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    await refreshBooks();
+    showToast(`Morning Paper ready (${res.totalArticles} stories)!`);
+  } catch (err) {
+    showToast(err.message);
+  } finally {
+    els.btnNewsGenerate.disabled = false;
+    els.btnNewsGenerate.textContent = origText;
+  }
+});
 
 window.addEventListener('beforeinstallprompt', (e) => {
   e.preventDefault();

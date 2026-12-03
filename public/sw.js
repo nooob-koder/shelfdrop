@@ -1,4 +1,4 @@
-const CACHE_NAME = 'kindrop-shell-v4';
+const CACHE_NAME = 'kindrop-shell-v5';
 const SHELL_ASSETS = [
   '/',
   '/styles.css',

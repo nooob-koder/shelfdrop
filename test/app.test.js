@@ -15,6 +15,7 @@ delete process.env.SUPABASE_SECRET_KEY;
 process.env.AUTO_DELETE_SECONDS = '1';
 
 const { createApp } = await import('../src/server.js');
+const { generateNewspaperCoverPng } = await import('../src/newsDigest.js');
 const {
   parseAndConvertMobi,
   parseEpub,
@@ -306,4 +307,39 @@ test('cleanup grace window accepts 10m, 1h, 24h, and 7d (604800s)', async () => 
     const { settings } = await res.json();
     assert.equal(settings.autoDeleteDelaySeconds, seconds);
   }
+});
+
+test('news config, cover generator, cron secret, and KOReader auto-sync Lua patch work', async () => {
+  const cfgRes = await fetch(`${baseUrl}/api/news/config`);
+  assert.equal(cfgRes.status, 200);
+  const cfg = await cfgRes.json();
+  assert.equal(cfg.topics.length, 7);
+  assert.ok(cfg.topics.some((t) => t.id === 'delhi'));
+
+  const coverPng = generateNewspaperCoverPng();
+  assert.equal(coverPng.subarray(0, 4).toString('hex'), '89504e47');
+
+  await fetch(`${baseUrl}/api/settings`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ opdsPasscode: '2586' })
+  });
+
+  const luaRes = await fetch(`${baseUrl}/api/koreader-patch`);
+  assert.equal(luaRes.status, 200);
+  const lua = await luaRes.text();
+  assert.match(lua, /OPDS_URL = "http:\/\/127\.0\.0\.1:\d+\/opds"/);
+  assert.match(lua, /Basic /);
+  assert.match(lua, /onNetworkConnected/);
+
+  await fetch(`${baseUrl}/api/settings`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ opdsPasscode: '' })
+  });
+
+  process.env.CRON_SECRET = 'test-secret-123';
+  const unauthCron = await fetch(`${baseUrl}/api/news/cron`);
+  assert.equal(unauthCron.status, 401);
+  delete process.env.CRON_SECRET;
 });

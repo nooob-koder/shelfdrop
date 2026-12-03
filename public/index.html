@@ -84,6 +84,29 @@
         </label>
       </section>
 
+      <section class="news-card-section">
+        <div class="news-card">
+          <div class="news-card-left">
+            <div class="news-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-2 2Zm0 0a2 2 0 0 1-2-2v-9c0-1.1.9-2 2-2h2" />
+                <path d="M18 14h-8" />
+                <path d="M15 18h-5" />
+                <path d="M10 6h8v4h-8V6Z" />
+              </svg>
+            </div>
+            <div>
+              <h3>Morning Paper</h3>
+              <p id="news-summary-text" class="muted-small">Daily at 7:00 AM IST · 7 topics active</p>
+            </div>
+          </div>
+          <div class="news-card-actions">
+            <button id="btn-news-config" class="secondary-btn small-btn" type="button">Topics</button>
+            <button id="btn-news-generate" class="primary-btn small-btn news-gen-btn" type="button">Generate Now</button>
+          </div>
+        </div>
+      </section>
+
       <section class="shelf-section">
         <div class="section-head">
           <div class="section-title-group">
@@ -257,7 +280,79 @@
           <li id="connect-auth-note">Leave username &amp; password blank (or set an optional passcode in Settings).</li>
           <li>Tap <strong>KinDrop</strong> anytime to browse queued books with covers and download straight to your Kindle.</li>
         </ol>
+
+        <div class="autosync-box">
+          <div class="autosync-head">
+            <span class="field-label">Optional: Auto-Sync (Zero Manual Taps)</span>
+            <p class="muted-small">Download this 1-file KOReader patch and drop it into <code>koreader/patches/</code> on your Kindle once. KOReader will auto-download queued books &amp; your 7 AM paper into <code>KinDrop/</code> whenever Wi-Fi connects.</p>
+          </div>
+          <a id="btn-download-patch" class="secondary-btn small-btn" href="/api/koreader-patch" download="2-kindrop-autosync.lua">Download 2-kindrop-autosync.lua</a>
+        </div>
       </div>
+    </div>
+  </div>
+
+  <!-- Morning Paper Settings Modal -->
+  <div id="news-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="news-modal-title">
+    <div class="modal-sheet">
+      <div class="sheet-handle"></div>
+      <div class="modal-head">
+        <div>
+          <h2 id="news-modal-title">Morning Paper</h2>
+          <p class="muted-small">Reliable Indian &amp; international sources, ad-free on Kindle</p>
+        </div>
+        <button id="btn-close-news" class="icon-btn" type="button" aria-label="Close">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+      </div>
+
+      <form id="news-form" class="modal-body meta-form">
+        <label class="toggle-row">
+          <div>
+            <span class="field-label">Auto-generate every day at 7:00 AM IST</span>
+            <p class="muted-small">Replaces yesterday’s unread edition so your queue stays clean.</p>
+          </div>
+          <input id="news-enabled" type="checkbox" checked />
+        </label>
+
+        <div class="field-group">
+          <span class="field-label">Sections</span>
+          <div id="news-topics-grid" class="topic-chips"></div>
+        </div>
+
+        <div class="field-group">
+          <label class="field-label" for="news-custom-input">Custom Topics (optional)</label>
+          <div class="search-row">
+            <input id="news-custom-input" type="text" placeholder="e.g. ISRO, Formula 1, AI policy…" />
+            <button id="btn-add-custom-topic" class="secondary-btn small-btn" type="button">Add</button>
+          </div>
+          <div id="news-custom-list" class="custom-chips"></div>
+        </div>
+
+        <label class="toggle-row">
+          <div>
+            <span class="field-label">Include article photos</span>
+            <p class="muted-small">Mix of clean text and lead photos (~1–2 MB per edition).</p>
+          </div>
+          <input id="news-include-images" type="checkbox" checked />
+        </label>
+
+        <div class="field-group">
+          <label class="field-label" for="news-max-per-topic">Stories per section</label>
+          <select id="news-max-per-topic">
+            <option value="2">2 stories (quick read)</option>
+            <option value="4">4 stories (balanced)</option>
+            <option value="6">6 stories (deep edition)</option>
+          </select>
+        </div>
+
+        <div class="modal-footer">
+          <button class="primary-btn" type="submit">Save Topics</button>
+        </div>
+      </form>
     </div>
   </div>
 
