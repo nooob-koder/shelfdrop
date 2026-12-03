@@ -135,6 +135,7 @@ export function createOpdsRouter() {
 
   router.get(['/', '/feed.xml'], async (req, res, next) => {
     try {
+      console.log('[OPDS feed]', req.headers['user-agent'] || '');
       const baseUrl = getRequestBaseUrl(req);
       const available = await store.listAvailableBooks();
       const xml = buildOpdsFeedXml(available, baseUrl);

@@ -221,9 +221,28 @@ userpatch.registerPatchPluginFunc("opds", function(OPDS)
         end
     end
 
+    local last_connected_state = NetworkMgr:isConnected()
+    local watcher_started = false
+    local function start_wifi_watcher()
+        if watcher_started then return end
+        watcher_started = true
+        local function tick()
+            local now_connected = NetworkMgr:isConnected()
+            if now_connected and not last_connected_state then
+                UIManager:scheduleIn(1, function()
+                    sync_kindrop(false)
+                end)
+            end
+            last_connected_state = now_connected
+            UIManager:scheduleIn(8, tick)
+        end
+        UIManager:scheduleIn(8, tick)
+    end
+
     local orig_init = OPDS.init
     function OPDS:init()
         if orig_init then orig_init(self) end
+        start_wifi_watcher()
         UIManager:scheduleIn(3, function()
             if NetworkMgr:isConnected() then
                 sync_kindrop(false)
@@ -234,6 +253,7 @@ userpatch.registerPatchPluginFunc("opds", function(OPDS)
     local orig_net = OPDS.onNetworkConnected
     function OPDS:onNetworkConnected()
         if orig_net then orig_net(self) end
+        last_connected_state = true
         UIManager:scheduleIn(2, function()
             sync_kindrop(false)
         end)
@@ -249,19 +269,33 @@ userpatch.registerPatchPluginFunc("opds", function(OPDS)
         end)
     end
 
-    if not NetworkMgr._kindrop_wifi_patched and NetworkMgr.turnOnWifi then
+    if not NetworkMgr._kindrop_wifi_patched then
         NetworkMgr._kindrop_wifi_patched = true
-        local orig_turn_on_wifi = NetworkMgr.turnOnWifi
-        function NetworkMgr:turnOnWifi(complete_callback, interactive)
-            local wrapped_cb = function(...)
-                if complete_callback then
-                    complete_callback(...)
+        if NetworkMgr.turnOnWifi then
+            local orig_turn_on_wifi = NetworkMgr.turnOnWifi
+            function NetworkMgr:turnOnWifi(complete_callback, interactive)
+                local wrapped_cb = function(...)
+                    if complete_callback then
+                        complete_callback(...)
+                    end
+                    UIManager:scheduleIn(2, function()
+                        sync_kindrop(false)
+                    end)
                 end
-                UIManager:scheduleIn(2, function()
-                    sync_kindrop(false)
-                end)
+                return orig_turn_on_wifi(self, wrapped_cb, interactive)
             end
-            return orig_turn_on_wifi(self, wrapped_cb, interactive)
+        end
+        if NetworkMgr.toggleWifiOn then
+            local orig_toggle_on = NetworkMgr.toggleWifiOn
+            function NetworkMgr:toggleWifiOn(...)
+                local res = orig_toggle_on(self, ...)
+                UIManager:scheduleIn(3, function()
+                    if NetworkMgr:isConnected() then
+                        sync_kindrop(false)
+                    end
+                end)
+                return res
+            end
         end
     end
 
