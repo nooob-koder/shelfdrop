@@ -99,6 +99,7 @@ export function buildOpdsFeedXml(books, baseUrl) {
     <id>urn:kindrop:book:${escapeXml(book.id)}</id>
     <title>${escapeXml(book.title)}</title>
     <updated>${escapeXml(book.updatedAt || updated)}</updated>
+    <category term="${book.isNews ? 'news' : 'book'}" label="${book.isNews ? 'Morning Paper' : 'Book'}"/>
     <author>
       <name>${escapeXml(authorName)}</name>
     </author>

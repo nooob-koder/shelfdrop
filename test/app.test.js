@@ -248,6 +248,7 @@ test('prepare -> upload -> commit -> OPDS download -> auto-delete lifecycle', as
   const opdsXml = await opdsRes.text();
   assert.match(opdsXml, /KinDrop/);
   assert.match(opdsXml, /Piranesi/);
+  assert.match(opdsXml, /<category term="book"/);
   assert.match(opdsXml, /Susanna Clarke/);
 
   // 5. HEAD does not delete
@@ -329,7 +330,8 @@ test('news config, cover generator, cron secret, and KOReader auto-sync Lua patc
   assert.equal(luaRes.status, 200);
   const lua = await luaRes.text();
   assert.match(lua, /OPDS_URL = "http:\/\/127\.0\.0\.1:\d+\/opds"/);
-  assert.match(lua, /\/mnt\/us\/documents\/Books\/KinDrop/);
+  assert.match(lua, /BOOKS_DIR = "\/mnt\/us\/documents\/Books"/);
+  assert.match(lua, /NEWS_DIR = "\/mnt\/us\/documents\/Books\/KinDrop"/);
   assert.match(lua, /Basic /);
   assert.match(lua, /onNetworkConnected/);
 
