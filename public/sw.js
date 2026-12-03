@@ -1,4 +1,4 @@
-const CACHE_NAME = 'kindrop-shell-v5';
+const CACHE_NAME = 'kindrop-shell-v6';
 const SHELL_ASSETS = [
   '/',
   '/styles.css',
@@ -90,6 +90,6 @@ self.addEventListener('fetch', (event) => {
         }
         return res;
       })
-      .catch(() => caches.match(event.request))
+      .catch(async () => (await caches.match(event.request)) || Response.error())
   );
 });

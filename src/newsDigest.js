@@ -591,7 +591,7 @@ export async function buildMorningPaperEpub({
 
   for (const { topic, candidates } of perTopicCandidates) {
     let picked = 0;
-    const cap = Math.max(maxPerTopic * 2, maxPerTopic + 2);
+    const cap = maxPerTopic + 1;
     for (const item of candidates) {
       if (picked >= cap) break;
       const tKey = normalizeTitleKey(item.title);
@@ -606,7 +606,7 @@ export async function buildMorningPaperEpub({
   const hasGoogle = selectedTopics.some((t) => t.isGoogleNews);
   const googleDecoder = hasGoogle ? new GoogleDecoder() : null;
 
-  const extracted = await runPool(tasks, 8, async (task) => {
+  const extracted = await runPool(tasks, 14, async (task) => {
     const article = await fetchFullArticle(task.item, googleDecoder, includeImages);
     return article ? { topicId: task.topicId, article } : null;
   });
