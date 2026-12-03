@@ -329,6 +329,7 @@ test('news config, cover generator, cron secret, and KOReader auto-sync Lua patc
   assert.equal(luaRes.status, 200);
   const lua = await luaRes.text();
   assert.match(lua, /OPDS_URL = "http:\/\/127\.0\.0\.1:\d+\/opds"/);
+  assert.match(lua, /\/mnt\/us\/documents\/Books\/KinDrop/);
   assert.match(lua, /Basic /);
   assert.match(lua, /onNetworkConnected/);
 

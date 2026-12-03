@@ -18,7 +18,7 @@ export function buildKoreaderAutosyncLua({ baseUrl, opdsPasscode = '' }) {
   return `-- KinDrop Auto-Sync Userpatch for KOReader
 -- Drop this file into your Kindle's koreader/patches/ folder once.
 -- Whenever KOReader connects to Wi-Fi (or wakes up online), it checks KinDrop
--- and downloads queued books & your daily Morning Paper into the KinDrop/ folder.
+-- and downloads queued books & your daily Morning Paper into /mnt/us/documents/Books/KinDrop/.
 
 local DataStorage = require("datastorage")
 local Event = require("ui/event")
@@ -100,10 +100,13 @@ local function request_url(url, sink)
 end
 
 local function get_target_dir()
-    local home = G_reader_settings:readSetting("home_dir") or "/mnt/us/documents"
-    local dir = home:gsub("/+$", "") .. "/KinDrop"
-    if lfs.attributes(dir, "mode") ~= "directory" then
-        lfs.mkdir(dir)
+    local dir = "/mnt/us/documents/Books/KinDrop"
+    local accum = ""
+    for part in dir:gmatch("[^/]+") do
+        accum = accum .. "/" .. part
+        if lfs.attributes(accum, "mode") ~= "directory" then
+            lfs.mkdir(accum)
+        end
     end
     return dir
 end
@@ -166,7 +169,7 @@ local function sync_kindrop()
                 FileManager.instance:onRefresh()
             end
             UIManager:show(InfoMessage:new({
-                text = string.format("KinDrop synced %d item(s) into KinDrop/", downloaded),
+                text = string.format("KinDrop synced %d item(s) into Books/KinDrop/", downloaded),
                 timeout = 3,
             }))
         end
