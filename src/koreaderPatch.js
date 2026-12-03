@@ -27,7 +27,7 @@ local logger = require("logger")
 local OPDS_URL = "${escapeLuaString(opdsUrl)}"
 local AUTH_HEADER = "${escapeLuaString(authHeaderValue)}"
 local TARGET_DIR = "/mnt/us/documents/Books/KinDrop"
-local MIN_INTERVAL_SEC = 60
+local MIN_INTERVAL_SEC = 5
 
 local last_sync_ts = 0
 local syncing = false
@@ -247,6 +247,22 @@ userpatch.registerPatchPluginFunc("opds", function(OPDS)
                 sync_kindrop(false)
             end
         end)
+    end
+
+    if not NetworkMgr._kindrop_wifi_patched and NetworkMgr.turnOnWifi then
+        NetworkMgr._kindrop_wifi_patched = true
+        local orig_turn_on_wifi = NetworkMgr.turnOnWifi
+        function NetworkMgr:turnOnWifi(complete_callback, interactive)
+            local wrapped_cb = function(...)
+                if complete_callback then
+                    complete_callback(...)
+                end
+                UIManager:scheduleIn(2, function()
+                    sync_kindrop(false)
+                end)
+            end
+            return orig_turn_on_wifi(self, wrapped_cb, interactive)
+        end
     end
 
     local orig_menu = OPDS.addToMainMenu
