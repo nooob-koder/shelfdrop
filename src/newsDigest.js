@@ -670,18 +670,46 @@ export async function buildMorningPaperEpub({
   font-size: 0.9em;
   color: #555;
 }
-.index-list {
-  list-style: none;
-  padding: 0;
-  margin: 1em 0;
-}
-.index-list li {
-  padding: 0.45em 0;
+.index-section {
+  margin-bottom: 1.2em;
+  padding-bottom: 0.7em;
   border-bottom: 1px solid #ddd;
 }
-.index-list a {
+.index-sec-title {
+  margin: 0 0 0.45em;
+  font-size: 1.08em;
+}
+.index-sec-title a {
   text-decoration: none;
   color: #111;
+  font-weight: bold;
+}
+.headline-list {
+  margin: 0;
+  padding-left: 1.25em;
+}
+.headline-list li {
+  margin: 0.35em 0;
+  line-height: 1.3;
+}
+.headline-list a {
+  text-decoration: none;
+  color: #111;
+}
+.headline-src {
+  font-family: sans-serif;
+  font-size: 0.74em;
+  color: #555;
+}
+.back-link {
+  font-family: sans-serif;
+  font-size: 0.8em;
+  margin-top: 0.8em;
+  text-align: right;
+}
+.back-link a {
+  color: #444;
+  text-decoration: none;
   font-weight: bold;
 }
 .section-banner {
@@ -730,12 +758,24 @@ blockquote {
 }`
   );
 
-  // Build Front Page
-  const indexItems = sections
-    .map(
-      (s) =>
-        `    <li><a href="sec_${escapeXml(s.topic.id)}.xhtml">${escapeXml(s.topic.label)}</a> <span class="meta">(${s.articles.length} stories)</span></li>`
-    )
+  // Build Front Page with clickable section + article headlines for quick e-ink skimming
+  const indexSections = sections
+    .map((s) => {
+      const secFile = `sec_${escapeXml(s.topic.id)}.xhtml`;
+      const headlineItems = s.articles
+        .map((art, i) => {
+          const anchor = `art_${escapeXml(s.topic.id)}_${i + 1}`;
+          return `      <li><a href="${secFile}#${anchor}">${escapeXml(art.title)}</a> <span class="headline-src">(${escapeXml(art.source)} · ${art.readMinutes}m)</span></li>`;
+        })
+        .join('\n');
+
+      return `  <div class="index-section" id="idx_${escapeXml(s.topic.id)}">
+    <h2 class="index-sec-title"><a href="${secFile}">${escapeXml(s.topic.label)}</a> <span class="meta">(${s.articles.length})</span></h2>
+    <ol class="headline-list">
+${headlineItems}
+    </ol>
+  </div>`;
+    })
     .join('\n');
 
   zip.file(
@@ -752,9 +792,7 @@ blockquote {
     <h1>KinDrop Daily</h1>
     <p class="date">${escapeXml(fullDate)} · ${totalArticles} stories across ${sections.length} sections</p>
   </div>
-  <ul class="index-list">
-${indexItems}
-  </ul>
+${indexSections}
 </body>
 </html>`
   );
@@ -804,6 +842,7 @@ ${indexItems}
     <div class="meta">${escapeXml(metaParts.join(' · '))}</div>
     ${imgTag}
     ${art.bodyXhtml}
+    <p class="back-link"><a href="frontpage.xhtml#idx_${escapeXml(section.topic.id)}">↑ Back to Headlines</a></p>
   </article>`);
 
       childNavs.push(`      <navPoint id="np-${anchor}" playOrder="${playOrder++}">
@@ -824,6 +863,7 @@ ${indexItems}
 <body>
   <div class="section-banner">
     <h1>${escapeXml(section.topic.label)}</h1>
+    <p class="back-link"><a href="frontpage.xhtml#idx_${escapeXml(section.topic.id)}">↑ All Headlines</a></p>
   </div>
 ${articleBlocks.join('\n')}
 </body>
