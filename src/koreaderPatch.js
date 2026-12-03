@@ -7,7 +7,8 @@ function escapeLuaString(str) {
 
 /**
  * Generate a self-contained 1-file KOReader userpatch (koreader/patches/2-kindrop-autosync.lua)
- * that silently downloads queued KinDrop books & Morning Papers whenever Wi-Fi connects.
+ * that hooks into the built-in OPDS plugin to silently download queued books & Morning Papers
+ * into /mnt/us/documents/Books/KinDrop/ whenever KOReader starts online or Wi-Fi connects.
  */
 export function buildKoreaderAutosyncLua({ baseUrl, opdsPasscode = '' }) {
   const opdsUrl = `${baseUrl.replace(/\/+$/, '')}/opds`;
@@ -17,25 +18,16 @@ export function buildKoreaderAutosyncLua({ baseUrl, opdsPasscode = '' }) {
 
   return `-- KinDrop Auto-Sync Userpatch for KOReader
 -- Drop this file into your Kindle's koreader/patches/ folder once.
--- Whenever KOReader connects to Wi-Fi (or wakes up online), it checks KinDrop
--- and downloads queued books & your daily Morning Paper into /mnt/us/documents/Books/KinDrop/.
+-- Verify it is active under: Tools -> More tools -> Patch management.
+-- Downloads queued books & Morning Papers into /mnt/us/documents/Books/KinDrop/.
 
-local DataStorage = require("datastorage")
-local Event = require("ui/event")
-local FileManager = require("apps/filemanager/filemanager")
-local InfoMessage = require("ui/widget/infomessage")
-local NetworkMgr = require("ui/network/manager")
-local UIManager = require("ui/uimanager")
-local http = require("socket.http")
-local https = require("ssl.https")
-local lfs = require("libs/libkoreader-lfs")
-local ltn12 = require("ltn12")
-local socketutil = require("socketutil")
+local userpatch = require("userpatch")
+local logger = require("logger")
 
 local OPDS_URL = "${escapeLuaString(opdsUrl)}"
 local AUTH_HEADER = "${escapeLuaString(authHeaderValue)}"
-local SEEN_FILE = DataStorage:getSettingsDir() .. "/kindrop_seen.txt"
-local MIN_INTERVAL_SEC = 90
+local TARGET_DIR = "/mnt/us/documents/Books/KinDrop"
+local MIN_INTERVAL_SEC = 60
 
 local last_sync_ts = 0
 local syncing = false
@@ -56,147 +48,218 @@ local function sanitize_filename(name)
     return cleaned:sub(1, 80)
 end
 
-local function load_seen()
-    local seen = {}
-    local f = io.open(SEEN_FILE, "r")
-    if f then
-        for line in f:lines() do
-            local trimmed = line:match("^%s*(.-)%s*$")
-            if trimmed and trimmed ~= "" then
-                seen[trimmed] = true
+userpatch.registerPatchPluginFunc("opds", function(OPDS)
+    local DataStorage = require("datastorage")
+    local FileManager = require("apps/filemanager/filemanager")
+    local InfoMessage = require("ui/widget/infomessage")
+    local NetworkMgr = require("ui/network/manager")
+    local UIManager = require("ui/uimanager")
+    local http = require("socket.http")
+    local https = require("ssl.https")
+    local lfs = require("libs/libkoreader-lfs")
+    local ltn12 = require("ltn12")
+    local socketutil = require("socketutil")
+    local _ = require("gettext")
+
+    local SEEN_FILE = DataStorage:getSettingsDir() .. "/kindrop_seen.txt"
+
+    local function load_seen()
+        local seen = {}
+        local f = io.open(SEEN_FILE, "r")
+        if f then
+            for line in f:lines() do
+                local trimmed = line:match("^%s*(.-)%s*$")
+                if trimmed and trimmed ~= "" then
+                    seen[trimmed] = true
+                end
+            end
+            f:close()
+        end
+        return seen
+    end
+
+    local function append_seen(id)
+        local f = io.open(SEEN_FILE, "a")
+        if f then
+            f:write(id .. "\\n")
+            f:close()
+        end
+    end
+
+    local function ensure_target_dir()
+        local accum = ""
+        for part in TARGET_DIR:gmatch("[^/]+") do
+            accum = accum .. "/" .. part
+            if lfs.attributes(accum, "mode") ~= "directory" then
+                lfs.mkdir(accum)
             end
         end
-        f:close()
+        return TARGET_DIR
     end
-    return seen
-end
 
-local function append_seen(id)
-    local f = io.open(SEEN_FILE, "a")
-    if f then
-        f:write(id .. "\\n")
-        f:close()
-    end
-end
-
-local function request_url(url, sink)
-    local client = url:match("^https://") and https or http
-    local headers = {
-        ["User-Agent"] = "KOReader-KinDrop/1.0",
-    }
-    if AUTH_HEADER ~= "" then
-        headers["Authorization"] = AUTH_HEADER
-    end
-    socketutil:set_timeout(15, 45)
-    local ok, code = client.request({
-        url = url,
-        method = "GET",
-        headers = headers,
-        sink = sink,
-        redirect = true,
-    })
-    socketutil:reset_timeout()
-    return ok, code
-end
-
-local function get_target_dir()
-    local dir = "/mnt/us/documents/Books/KinDrop"
-    local accum = ""
-    for part in dir:gmatch("[^/]+") do
-        accum = accum .. "/" .. part
-        if lfs.attributes(accum, "mode") ~= "directory" then
-            lfs.mkdir(accum)
+    local function request_url(url, sink)
+        local current_url = url
+        for _hop = 1, 3 do
+            local client = current_url:match("^https://") and https or http
+            local headers = {
+                ["User-Agent"] = "KOReader-KinDrop/1.0",
+            }
+            if AUTH_HEADER ~= "" then
+                headers["Authorization"] = AUTH_HEADER
+            end
+            socketutil:set_timeout(15, 45)
+            local ok, code, resp_headers = client.request({
+                url = current_url,
+                method = "GET",
+                headers = headers,
+                sink = sink,
+            })
+            socketutil:reset_timeout()
+            local num_code = tonumber(code)
+            if (num_code == 301 or num_code == 302 or num_code == 307 or num_code == 308) and resp_headers and resp_headers.location then
+                current_url = resp_headers.location
+            else
+                return ok, code
+            end
         end
+        return nil, "too many redirects"
     end
-    return dir
-end
 
-local function sync_kindrop()
-    if syncing then return end
-    if not NetworkMgr:isOnline() then return end
-
-    local now = os.time()
-    if now - last_sync_ts < MIN_INTERVAL_SEC then return end
-
-    syncing = true
-    last_sync_ts = now
-
-    local ok_err, err = pcall(function()
-        local chunks = {}
-        local _, code = request_url(OPDS_URL, ltn12.sink.table(chunks))
-        if tonumber(code) ~= 200 then
+    local function sync_kindrop(manual)
+        if syncing then return end
+        if not NetworkMgr:isConnected() then
+            if manual then
+                UIManager:show(InfoMessage:new({ text = _("KinDrop: Wi-Fi is not connected."), timeout = 2 }))
+            end
             return
         end
 
-        local xml = table.concat(chunks)
-        local seen = load_seen()
-        local dest_dir = get_target_dir()
-        local downloaded = 0
+        local now = os.time()
+        if not manual and (now - last_sync_ts < MIN_INTERVAL_SEC) then
+            return
+        end
 
-        for entry in xml:gmatch("<entry>(.-)</entry>") do
-            local id = unescape_xml(entry:match("<id>(.-)</id>") or "")
-            local title = unescape_xml(entry:match("<title>(.-)</title>") or "KinDrop Book")
-            local acq_link = entry:match('<link[^>]-rel="http://opds%-spec%.org/acquisition"[^>]-href="(.-)"')
-                or entry:match('<link[^>]-href="(.-)"[^>]-rel="http://opds%-spec%.org/acquisition"')
+        syncing = true
+        last_sync_ts = now
 
-            if acq_link then
-                acq_link = unescape_xml(acq_link)
-                if id == "" or not seen[id] then
-                    local ext = ".epub"
-                    if entry:match('type="application/x%-mobipocket%-ebook"') then
-                        ext = ".mobi"
-                    end
-                    local dest_path = dest_dir .. "/" .. sanitize_filename(title) .. ext
-                    local tmp_path = dest_path .. ".tmp"
-                    local file = io.open(tmp_path, "wb")
-                    if file then
-                        local _, dl_code = request_url(acq_link, ltn12.sink.file(file))
-                        if tonumber(dl_code) == 200 and (lfs.attributes(tmp_path, "size") or 0) > 0 then
-                            os.remove(dest_path)
-                            os.rename(tmp_path, dest_path)
-                            if id ~= "" then append_seen(id) end
-                            downloaded = downloaded + 1
-                        else
-                            os.remove(tmp_path)
+        local ok_err, err = pcall(function()
+            local chunks = {}
+            local _, code = request_url(OPDS_URL, ltn12.sink.table(chunks))
+            if tonumber(code) ~= 200 then
+                logger.warn("KinDrop OPDS fetch failed:", code)
+                if manual then
+                    UIManager:show(InfoMessage:new({
+                        text = string.format(_("KinDrop sync failed (HTTP %s)"), tostring(code)),
+                        timeout = 3,
+                    }))
+                end
+                return
+            end
+
+            local xml = table.concat(chunks)
+            local seen = load_seen()
+            local dest_dir = ensure_target_dir()
+            local downloaded = 0
+
+            for entry in xml:gmatch("<entry>(.-)</entry>") do
+                local id = unescape_xml(entry:match("<id>(.-)</id>") or "")
+                local title = unescape_xml(entry:match("<title>(.-)</title>") or "KinDrop Book")
+                local acq_link = entry:match('<link[^>]-rel="http://opds%-spec%.org/acquisition"[^>]-href="(.-)"')
+                    or entry:match('<link[^>]-href="(.-)"[^>]-rel="http://opds%-spec%.org/acquisition"')
+
+                if acq_link then
+                    acq_link = unescape_xml(acq_link)
+                    if id == "" or not seen[id] then
+                        local ext = ".epub"
+                        if entry:match('type="application/x%-mobipocket%-ebook"') then
+                            ext = ".mobi"
+                        end
+                        local dest_path = dest_dir .. "/" .. sanitize_filename(title) .. ext
+                        local tmp_path = dest_path .. ".tmp"
+                        local file = io.open(tmp_path, "wb")
+                        if file then
+                            local _, dl_code = request_url(acq_link, ltn12.sink.file(file))
+                            if tonumber(dl_code) == 200 and (lfs.attributes(tmp_path, "size") or 0) > 0 then
+                                os.remove(dest_path)
+                                os.rename(tmp_path, dest_path)
+                                if id ~= "" then append_seen(id) end
+                                downloaded = downloaded + 1
+                            else
+                                logger.warn("KinDrop download failed:", dl_code, acq_link)
+                                os.remove(tmp_path)
+                            end
                         end
                     end
                 end
             end
-        end
 
-        if downloaded > 0 then
-            if FileManager.instance then
-                FileManager.instance:onRefresh()
+            if downloaded > 0 then
+                if FileManager.instance then
+                    FileManager.instance:onRefresh()
+                end
+                UIManager:show(InfoMessage:new({
+                    text = string.format(_("KinDrop synced %d item(s) to Books/KinDrop/"), downloaded),
+                    timeout = 3,
+                }))
+            elseif manual then
+                UIManager:show(InfoMessage:new({
+                    text = _("KinDrop: already up to date."),
+                    timeout = 2,
+                }))
             end
-            UIManager:show(InfoMessage:new({
-                text = string.format("KinDrop synced %d item(s) into Books/KinDrop/", downloaded),
-                timeout = 3,
-            }))
+        end)
+
+        syncing = false
+        if not ok_err and err then
+            logger.warn("KinDrop sync error:", err)
+            if manual then
+                UIManager:show(InfoMessage:new({
+                    text = string.format(_("KinDrop error: %s"), tostring(err)),
+                    timeout = 4,
+                }))
+            end
         end
-    end)
-
-    syncing = false
-    if not ok_err and err then
-        -- Keep silent on background hiccups
     end
-end
 
-local orig_fm_init = FileManager.init
-function FileManager:init()
-    orig_fm_init(self)
-    UIManager:scheduleIn(4, function()
-        if NetworkMgr:isOnline() then
-            sync_kindrop()
-        end
-    end)
-end
-
-local orig_fm_net = FileManager.onNetworkConnected
-function FileManager:onNetworkConnected()
-    if orig_fm_net then
-        orig_fm_net(self)
+    local orig_init = OPDS.init
+    function OPDS:init()
+        if orig_init then orig_init(self) end
+        UIManager:scheduleIn(3, function()
+            if NetworkMgr:isConnected() then
+                sync_kindrop(false)
+            end
+        end)
     end
-    UIManager:scheduleIn(2, sync_kindrop)
-end
+
+    local orig_net = OPDS.onNetworkConnected
+    function OPDS:onNetworkConnected()
+        if orig_net then orig_net(self) end
+        UIManager:scheduleIn(2, function()
+            sync_kindrop(false)
+        end)
+    end
+
+    local orig_resume = OPDS.onResume
+    function OPDS:onResume()
+        if orig_resume then orig_resume(self) end
+        UIManager:scheduleIn(3, function()
+            if NetworkMgr:isConnected() then
+                sync_kindrop(false)
+            end
+        end)
+    end
+
+    local orig_menu = OPDS.addToMainMenu
+    function OPDS:addToMainMenu(menu_items)
+        if orig_menu then orig_menu(self, menu_items) end
+        menu_items.kindrop_sync = {
+            text = _("KinDrop: Sync now"),
+            sorting_hint = "search",
+            callback = function()
+                sync_kindrop(true)
+            end,
+        }
+    end
+end)
 `;
 }
