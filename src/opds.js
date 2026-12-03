@@ -20,13 +20,21 @@ function safeEqual(a, b) {
 }
 
 function sanitizeDownloadFilename(title, fileExt = 'epub') {
-  const cleaned = String(title || 'book')
+  const ext = fileExt === 'mobi' ? 'mobi' : 'epub';
+  const cleanedUtf8 = String(title || 'book')
     .replace(/[\\/:*?"<>|]/g, '')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 80);
-  const ext = fileExt === 'mobi' ? 'mobi' : 'epub';
-  return `${cleaned || 'book'}.${ext}`;
+  const asciiSafe = cleanedUtf8
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/[^\x20-\x7e]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return {
+    utf8: `${cleanedUtf8 || 'book'}.${ext}`,
+    ascii: `${asciiSafe || 'book'}.${ext}`
+  };
 }
 
 export function getRequestBaseUrl(req) {
@@ -173,12 +181,12 @@ export function createOpdsRouter() {
         return res.status(404).send('Book no longer available');
       }
 
-      const fileName = sanitizeDownloadFilename(book.title, book.fileExt);
+      const { ascii: asciiName, utf8: utf8Name } = sanitizeDownloadFilename(book.title, book.fileExt);
       const mimeType = book.mimeType || 'application/epub+zip';
       res.setHeader('Content-Type', mimeType);
       res.setHeader(
         'Content-Disposition',
-        `attachment; filename="${fileName}"; filename*=UTF-8''${encodeURIComponent(fileName)}`
+        `attachment; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(utf8Name)}`
       );
       res.setHeader('Accept-Ranges', 'bytes');
       res.setHeader('Cache-Control', 'no-store');
@@ -245,7 +253,8 @@ export function createOpdsRouter() {
       }
 
       return res.end();
-    } catch {
+    } catch (err) {
+      console.error('OPDS download error:', err);
       if (!res.headersSent) {
         return res.status(500).send('Failed to stream book');
       }

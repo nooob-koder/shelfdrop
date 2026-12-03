@@ -236,7 +236,7 @@ test('prepare -> upload -> commit -> OPDS download -> auto-delete lifecycle', as
       coverPath: prep.coverUpload.path,
       coverMime: 'image/png',
       fileSize: epubBytes.byteLength,
-      title: 'Piranesi',
+      title: 'Piranesi — Special Edition',
       authors: 'Susanna Clarke'
     })
   });
