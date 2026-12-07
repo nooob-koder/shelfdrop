@@ -16,6 +16,12 @@ process.env.AUTO_DELETE_SECONDS = '1';
 
 const { createApp } = await import('../src/server.js');
 const { generateNewspaperCoverPng } = await import('../src/newsDigest.js');
+const { buildOpdsFeedXml } = await import('../src/opds.js');
+const {
+  assertSafePublicUrl,
+  extractFirstHttpUrl,
+  sanitizeArticleXhtml
+} = await import('../src/epubHelpers.js');
 const {
   parseAndConvertMobi,
   parseEpub,
@@ -332,6 +338,9 @@ test('news config, cover generator, cron secret, and KOReader auto-sync Lua patc
   assert.match(lua, /OPDS_URL = "http:\/\/127\.0\.0\.1:\d+\/opds"/);
   assert.match(lua, /BOOKS_DIR = "\/mnt\/us\/documents\/Books"/);
   assert.match(lua, /NEWS_DIR = "\/mnt\/us\/documents\/Books\/KinDrop"/);
+  assert.match(lua, /ARTICLES_DIR = "\/mnt\/us\/documents\/Books\/Articles"/);
+  assert.match(lua, /local gettext = require\("gettext"\)/);
+  assert.doesNotMatch(lua, /local _,/);
   assert.match(lua, /Basic /);
   assert.match(lua, /onNetworkConnected/);
 
@@ -345,4 +354,68 @@ test('news config, cover generator, cron secret, and KOReader auto-sync Lua patc
   const unauthCron = await fetch(`${baseUrl}/api/news/cron`);
   assert.equal(unauthCron.status, 401);
   delete process.env.CRON_SECRET;
+});
+
+test('web article helpers, OPDS article category, SSRF protection, and share-target redirect', async () => {
+  assert.equal(
+    extractFirstHttpUrl('Great read: https://example.com/posts/hello-world?a=1#top'),
+    'https://example.com/posts/hello-world?a=1#top'
+  );
+  assert.equal(extractFirstHttpUrl('no link here'), '');
+
+  assert.throws(() => assertSafePublicUrl('http://127.0.0.1/secret'), /Private or local network URLs/);
+  assert.throws(() => assertSafePublicUrl('http://localhost:3000/test'), /Private or local network URLs/);
+
+  const sanitized = sanitizeArticleXhtml(
+    '<div><p>Lead text</p><img src="/img/photo.jpg" alt="Chart &amp; Graph"><script>alert(1)</script></div>',
+    'https://example.com/article',
+    { preserveImages: true }
+  );
+  assert.match(sanitized.xhtml, /Lead text/);
+  assert.doesNotMatch(sanitized.xhtml, /<script/);
+  assert.match(sanitized.xhtml, /__KINDROP_IMG_0__/);
+  assert.equal(sanitized.imageRefs.length, 1);
+  assert.equal(sanitized.imageRefs[0].url, 'https://example.com/img/photo.jpg');
+  assert.equal(sanitized.imageRefs[0].token, '__KINDROP_IMG_0__');
+
+  const ssrfRes = await fetch(`${baseUrl}/api/articles`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url: 'http://127.0.0.1/test' })
+  });
+  assert.equal(ssrfRes.status, 400);
+
+  const shareRes = await fetch(`${baseUrl}/share-target`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      title: 'Shared Read',
+      text: 'Check this out https://example.com/story'
+    }),
+    redirect: 'manual'
+  });
+  assert.equal(shareRes.status, 303);
+  const redirectLocation = shareRes.headers.get('location') || '';
+  assert.match(redirectLocation, /articleUrl=https%3A%2F%2Fexample\.com%2Fstory/);
+  assert.match(redirectLocation, /articleTitle=Shared\+Read|articleTitle=Shared%20Read/);
+
+  const opdsXml = buildOpdsFeedXml(
+    [
+      {
+        id: 'art-1',
+        title: 'How E-Ink Works',
+        authors: 'example.com',
+        language: 'en',
+        mimeType: 'application/epub+zip',
+        fileExt: 'epub',
+        fileSize: 1234,
+        itemType: 'article',
+        isNews: false,
+        createdAt: '2026-12-07T00:00:00.000Z',
+        updatedAt: '2026-12-07T00:00:00.000Z'
+      }
+    ],
+    baseUrl
+  );
+  assert.match(opdsXml, /<category term="article" label="Article"\/>/);
 });

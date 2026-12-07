@@ -1,3 +1,5 @@
+import { assertSafePublicUrl } from './epubHelpers.js';
+
 const FETCH_TIMEOUT_MS = 8000;
 const MAX_COVER_BYTES = 8 * 1024 * 1024;
 
@@ -6,33 +8,6 @@ function normalizeGoogleCover(url) {
   return url
     .replace(/^http:\/\//i, 'https://')
     .replace('&edge=curl', '');
-}
-
-function isBlockedHostname(hostname) {
-  const lower = hostname.toLowerCase();
-  if (
-    lower === 'localhost' ||
-    lower === '::1' ||
-    lower.endsWith('.local') ||
-    lower.endsWith('.internal')
-  ) {
-    return true;
-  }
-  const ipv4 = lower.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
-  if (ipv4) {
-    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
-    if (
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168)
-    ) {
-      return true;
-    }
-  }
-  return false;
 }
 
 async function fetchJson(url) {
@@ -173,26 +148,7 @@ export async function searchBookMetadata({ title = '', author = '', isbn = '', q
  * Safely proxy a remote cover image to avoid browser CORS restrictions when embedding into EPUB.
  */
 export async function fetchCoverBuffer(imageUrl) {
-  let parsedUrl;
-  try {
-    parsedUrl = new URL(imageUrl);
-  } catch {
-    const err = new Error('Invalid cover URL');
-    err.status = 400;
-    throw err;
-  }
-
-  if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
-    const err = new Error('Unsupported URL protocol');
-    err.status = 400;
-    throw err;
-  }
-
-  if (isBlockedHostname(parsedUrl.hostname)) {
-    const err = new Error('Blocked hostname');
-    err.status = 400;
-    throw err;
-  }
+  const parsedUrl = assertSafePublicUrl(imageUrl);
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 12000);

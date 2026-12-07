@@ -1,7 +1,9 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
+import { buildWebArticleEpub } from './articleBuilder.js';
 import { config } from './config.js';
+import { extractFirstHttpUrl } from './epubHelpers.js';
 import { buildKoreaderAutosyncLua } from './koreaderPatch.js';
 import { fetchCoverBuffer, searchBookMetadata } from './metadataSearch.js';
 import { buildMorningPaperEpub, NEWS_TOPICS } from './newsDigest.js';
@@ -37,6 +39,7 @@ function toPublicBook(book) {
     downloadCount: book.downloadCount || 0,
     fileDeleted: Boolean(book.fileDeleted),
     isNews: Boolean(book.isNews),
+    itemType: book.itemType || (book.isNews ? 'news' : 'book'),
     createdAt: book.createdAt,
     updatedAt: book.updatedAt,
     deliveredAt: book.deliveredAt || null,
@@ -329,7 +332,8 @@ export function createApp() {
       comments: edition.comments,
       tags: edition.tags,
       language: 'en',
-      isNews: true
+      isNews: true,
+      itemType: 'news'
     });
 
     await store.updateSettings({
@@ -386,6 +390,58 @@ export function createApp() {
     }
   });
 
+  app.post('/api/articles', async (req, res, next) => {
+    try {
+      const body = req.body || {};
+      const extractedUrl = extractFirstHttpUrl(body.url || body.text || '');
+      if (!extractedUrl) {
+        return res.status(400).json({ error: 'Please paste a valid article URL (https://...).' });
+      }
+
+      const article = await buildWebArticleEpub({
+        url: extractedUrl,
+        titleHint: typeof body.titleHint === 'string' ? body.titleHint.trim() : '',
+        includeImages: body.includeImages !== false
+      });
+
+      const bookId = store.createId();
+      const storagePath = `books/${bookId}.epub`;
+      const coverPath = `covers/${bookId}.${article.coverAsset.ext}`;
+
+      await store.uploadBuffer(storagePath, article.epubBytes, 'application/epub+zip');
+      await store.uploadBuffer(coverPath, article.coverAsset.bytes, article.coverAsset.mime);
+
+      const book = await store.createBook({
+        id: bookId,
+        originalFilename: `${article.title}.epub`,
+        originalExt: 'WEB',
+        converted: false,
+        fileExt: 'epub',
+        mimeType: 'application/epub+zip',
+        storagePath,
+        coverPath,
+        coverMime: article.coverAsset.mime,
+        fileSize: article.epubBytes.byteLength,
+        title: article.title,
+        authors: article.authors,
+        publisher: article.publisher,
+        comments: article.comments,
+        tags: article.tags,
+        language: 'en',
+        isNews: false,
+        itemType: 'article'
+      });
+
+      res.status(201).json({
+        book: toPublicBook(book),
+        wordCount: article.wordCount,
+        readMinutes: article.readMinutes
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   app.get('/api/koreader-patch', async (req, res, next) => {
     try {
       const settings = await store.getSettings();
@@ -404,8 +460,16 @@ export function createApp() {
   });
 
   // Fallback if Share Target hits server without SW intercept
-  app.post('/share-target', (req, res) => {
-    res.redirect(303, '/?error=Please+reopen+KinDrop+and+pick+the+file+directly');
+  app.post('/share-target', express.urlencoded({ extended: false }), (req, res) => {
+    const sharedUrl = extractFirstHttpUrl(req.body?.url || req.body?.text || '');
+    if (sharedUrl) {
+      const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+      return res.redirect(
+        303,
+        `/?articleUrl=${encodeURIComponent(sharedUrl)}&articleTitle=${encodeURIComponent(title)}`
+      );
+    }
+    return res.redirect(303, '/?error=Please+reopen+KinDrop+and+pick+the+file+directly');
   });
 
   // Static fallback when running locally (Vercel serves public/ via CDN)

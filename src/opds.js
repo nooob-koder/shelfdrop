@@ -95,11 +95,15 @@ export function buildOpdsFeedXml(books, baseUrl) {
       const summary = summaryParts.join(' • ');
       const mime = book.mimeType || 'application/epub+zip';
 
+      const itemType = book.itemType || (book.isNews ? 'news' : 'book');
+      const categoryLabel =
+        itemType === 'news' ? 'Morning Paper' : itemType === 'article' ? 'Article' : 'Book';
+
       return `  <entry>
     <id>urn:kindrop:book:${escapeXml(book.id)}</id>
     <title>${escapeXml(book.title)}</title>
     <updated>${escapeXml(book.updatedAt || updated)}</updated>
-    <category term="${book.isNews ? 'news' : 'book'}" label="${book.isNews ? 'Morning Paper' : 'Book'}"/>
+    <category term="${escapeXml(itemType)}" label="${escapeXml(categoryLabel)}"/>
     <author>
       <name>${escapeXml(authorName)}</name>
     </author>

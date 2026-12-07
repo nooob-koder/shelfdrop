@@ -19,7 +19,8 @@ export function buildKoreaderAutosyncLua({ baseUrl, opdsPasscode = '' }) {
   return `-- KinDrop Auto-Sync Userpatch for KOReader
 -- Drop this file into your Kindle's koreader/patches/ folder once.
 -- Verify it is active under: Tools -> More tools -> Patch management.
--- Downloads books into /mnt/us/documents/Books/ and Morning Papers into /mnt/us/documents/Books/KinDrop/.
+-- Downloads books into /mnt/us/documents/Books/, Morning Papers into /mnt/us/documents/Books/KinDrop/,
+-- and saved web articles into /mnt/us/documents/Books/Articles/.
 
 local userpatch = require("userpatch")
 local logger = require("logger")
@@ -28,6 +29,7 @@ local OPDS_URL = "${escapeLuaString(opdsUrl)}"
 local AUTH_HEADER = "${escapeLuaString(authHeaderValue)}"
 local BOOKS_DIR = "/mnt/us/documents/Books"
 local NEWS_DIR = "/mnt/us/documents/Books/KinDrop"
+local ARTICLES_DIR = "/mnt/us/documents/Books/Articles"
 local MIN_INTERVAL_SEC = 5
 
 local last_sync_ts = 0
@@ -165,6 +167,7 @@ userpatch.registerPatchPluginFunc("opds", function(OPDS)
                 local id = unescape_xml(entry:match("<id>(.-)</id>") or "")
                 local title = unescape_xml(entry:match("<title>(.-)</title>") or "KinDrop Book")
                 local is_news = entry:match('<category[^>]-term="news"') ~= nil
+                local is_article = entry:match('<category[^>]-term="article"') ~= nil
                 local acq_link = entry:match('<link[^>]-rel="http://opds%-spec%.org/acquisition"[^>]-href="(.-)"')
                     or entry:match('<link[^>]-href="(.-)"[^>]-rel="http://opds%-spec%.org/acquisition"')
 
@@ -175,7 +178,13 @@ userpatch.registerPatchPluginFunc("opds", function(OPDS)
                         if entry:match('type="application/x%-mobipocket%-ebook"') then
                             ext = ".mobi"
                         end
-                        local dest_dir = ensure_dir(is_news and NEWS_DIR or BOOKS_DIR)
+                        local target_folder = BOOKS_DIR
+                        if is_news then
+                            target_folder = NEWS_DIR
+                        elseif is_article then
+                            target_folder = ARTICLES_DIR
+                        end
+                        local dest_dir = ensure_dir(target_folder)
                         local dest_path = dest_dir .. "/" .. sanitize_filename(title) .. ext
                         local tmp_path = dest_path .. ".tmp"
                         local file = io.open(tmp_path, "wb")

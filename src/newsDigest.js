@@ -1,10 +1,20 @@
 import crypto from 'node:crypto';
-import zlib from 'node:zlib';
 import { Readability } from '@mozilla/readability';
 import { XMLParser } from 'fast-xml-parser';
 import { GoogleDecoder } from 'google-news-url-decoder';
 import JSZip from 'jszip';
 import { parseHTML } from 'linkedom';
+import {
+  BROWSER_HEADERS,
+  escapeXml,
+  fetchImageAsset,
+  generateEditorialCoverPng,
+  resolveGoogleNewsUrl,
+  sanitizeArticleXhtml,
+  stripTags
+} from './epubHelpers.js';
+
+export const generateNewspaperCoverPng = generateEditorialCoverPng;
 
 export const NEWS_TOPICS = [
   {
@@ -87,34 +97,6 @@ const xmlParser = new XMLParser({
   textNodeName: '#text',
   trimValues: true
 });
-
-const BROWSER_HEADERS = {
-  'User-Agent':
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-  Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
-};
-
-function escapeXml(str) {
-  return String(str || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
-}
-
-function stripTags(html) {
-  return String(html || '')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
-    .replace(/\s+/g, ' ')
-    .trim();
-}
 
 function asArray(val) {
   if (!val) return [];
@@ -232,86 +214,8 @@ function interleaveFeedLists(lists) {
   return out;
 }
 
-/**
- * Convert arbitrary HTML fragment from Readability into clean, valid XHTML paragraphs/headings/lists.
- */
-function sanitizeArticleXhtml(htmlContent, baseUrl) {
-  try {
-    const { document } = parseHTML(`<!DOCTYPE html><html><body>${htmlContent}</body></html>`);
-    for (const bad of document.querySelectorAll('script,style,iframe,svg,form,button,input,video,audio,noscript,aside')) {
-      bad.remove();
-    }
-
-    const blocks = [];
-    const allowedTags = new Set(['p', 'h2', 'h3', 'h4', 'blockquote', 'ul', 'ol', 'li', 'strong', 'b', 'em', 'i', 'br', 'a']);
-
-    function serializeNode(node) {
-      if (node.nodeType === 3) {
-        return escapeXml(node.textContent || '');
-      }
-      if (node.nodeType !== 1) return '';
-      const tag = node.tagName.toLowerCase();
-      if (tag === 'img' || tag === 'figure' || tag === 'picture') {
-        // Lead image is embedded separately cleanly at top of article
-        return '';
-      }
-      if (tag === 'br') return '<br/>';
-      if (tag === 'a') {
-        const inner = [...node.childNodes].map(serializeNode).join('');
-        return inner; // avoid noisy external hyperlinks on e-ink
-      }
-
-      const inner = [...node.childNodes].map(serializeNode).join('');
-      if (!inner.trim()) return '';
-
-      if (allowedTags.has(tag)) {
-        const mapped = tag === 'b' ? 'strong' : tag === 'i' ? 'em' : tag;
-        return `<${mapped}>${inner}</${mapped}>`;
-      }
-      if (tag === 'h1') return `<h2>${inner}</h2>`;
-      if (tag === 'div' || tag === 'section' || tag === 'article' || tag === 'figcaption') {
-        return `<p>${inner}</p>`;
-      }
-      return inner;
-    }
-
-    for (const child of document.body.childNodes) {
-      const serialized = serializeNode(child).trim();
-      if (serialized) blocks.push(serialized);
-    }
-
-    // Collapse empty paragraphs
-    const joined = blocks.join('\n').replace(/<p>\s*<\/p>/g, '').trim();
-    if (joined) return joined;
-  } catch {
-    // fallback below
-  }
-
-  const plain = stripTags(htmlContent);
-  if (!plain) return '';
-  return `<p>${escapeXml(plain)}</p>`;
-}
-
-async function resolveArticleUrl(rawUrl, googleDecoder) {
-  if (!rawUrl) return '';
-  if (rawUrl.includes('news.google.com/') && googleDecoder) {
-    try {
-      const decoded = await Promise.race([
-        googleDecoder.decode(rawUrl),
-        new Promise((resolve) => setTimeout(() => resolve({ status: false }), 4000))
-      ]);
-      if (decoded?.status && decoded.decoded_url) {
-        return decoded.decoded_url;
-      }
-    } catch {
-      // fall through
-    }
-  }
-  return rawUrl;
-}
-
 async function fetchFullArticle(item, googleDecoder, includeImages) {
-  const targetUrl = await resolveArticleUrl(item.link, googleDecoder);
+  const targetUrl = await resolveGoogleNewsUrl(item.link, googleDecoder);
   let title = item.title;
   let bodyXhtml = '';
   let leadImageUrl = item.imageUrl || '';
@@ -376,31 +280,8 @@ async function fetchFullArticle(item, googleDecoder, includeImages) {
   const wordCount = stripTags(bodyXhtml).split(/\s+/).filter(Boolean).length;
   const readMinutes = Math.max(1, Math.round(wordCount / 220));
 
-  let imageAsset = null;
-  if (includeImages && leadImageUrl && /^https?:\/\//i.test(leadImageUrl)) {
-    try {
-      const imgRes = await fetch(leadImageUrl, {
-        headers: { 'User-Agent': BROWSER_HEADERS['User-Agent'] },
-        signal: AbortSignal.timeout(4000)
-      });
-      if (imgRes.ok) {
-        const ct = (imgRes.headers.get('content-type') || '').toLowerCase().split(';')[0];
-        if (ct === 'image/jpeg' || ct === 'image/jpg' || ct === 'image/png' || ct === 'image/webp') {
-          const buf = Buffer.from(await imgRes.arrayBuffer());
-          if (buf.length >= 3000 && buf.length <= 900 * 1024) {
-            const ext = ct === 'image/png' ? 'png' : ct === 'image/webp' ? 'webp' : 'jpg';
-            imageAsset = {
-              bytes: new Uint8Array(buf),
-              mime: ct === 'image/jpg' ? 'image/jpeg' : ct,
-              ext
-            };
-          }
-        }
-      }
-    } catch {
-      // skip broken image cleanly
-    }
-  }
+  const imageAsset =
+    includeImages && leadImageUrl ? await fetchImageAsset(leadImageUrl) : null;
 
   return {
     title: title || 'Untitled Article',
@@ -424,103 +305,6 @@ async function runPool(items, concurrency, fn) {
   }
   await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, worker));
   return results;
-}
-
-/**
- * Generate a crisp editorial KinDrop Daily PNG cover (no native graphics libs required).
- */
-export function generateNewspaperCoverPng() {
-  const w = 600;
-  const h = 900;
-  const raw = Buffer.alloc(h * (1 + w * 4));
-
-  for (let y = 0; y < h; y++) {
-    const row = y * (1 + w * 4);
-    raw[row] = 0;
-    for (let x = 0; x < w; x++) {
-      // Warm newsprint cream background
-      let r = 246;
-      let g = 241;
-      let b = 232;
-
-      // Outer editorial border
-      const inOuter = x >= 28 && x <= w - 28 && y >= 28 && y <= h - 28;
-      const onOuterBorder =
-        inOuter && (x < 32 || x > w - 32 || y < 32 || y > h - 32);
-      if (onOuterBorder) {
-        r = 31; g = 26; b = 21;
-      }
-
-      // Top terracotta masthead band
-      if (x >= 52 && x <= w - 52 && y >= 72 && y <= 216) {
-        r = 200; g = 93; b = 55;
-      }
-
-      // Editorial horizontal rules & column blocks (clean minimalist newspaper graphic)
-      if (x >= 52 && x <= w - 52 && y >= 244 && y <= 250) {
-        r = 31; g = 26; b = 21;
-      }
-      if (x >= 52 && x <= w - 52 && y >= 258 && y <= 261) {
-        r = 120; g = 110; b = 98;
-      }
-
-      // Two-column abstract article silhouette
-      const inLeftCol = x >= 52 && x <= 284;
-      const inRightCol = x >= 316 && x <= w - 52;
-      if ((inLeftCol || inRightCol) && y >= 310 && y <= 780) {
-        const lineY = (y - 310) % 28;
-        if (y <= 470 && inLeftCol) {
-          // Featured photo block
-          r = 228; g = 220; b = 206;
-        } else if (lineY >= 0 && lineY <= 9) {
-          const isShort = lineY === 0 && (y % 84 === 0);
-          if (!isShort || x < 230 || (inRightCol && x < 500)) {
-            r = 58; g = 50; b = 42;
-          }
-        }
-      }
-
-      // Bottom rule
-      if (x >= 52 && x <= w - 52 && y >= 820 && y <= 824) {
-        r = 200; g = 93; b = 55;
-      }
-
-      const idx = row + 1 + x * 4;
-      raw[idx] = r;
-      raw[idx + 1] = g;
-      raw[idx + 2] = b;
-      raw[idx + 3] = 255;
-    }
-  }
-
-  function crc32(buf) {
-    let c = 0xffffffff;
-    for (let i = 0; i < buf.length; i++) {
-      c ^= buf[i];
-      for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
-    }
-    return (c ^ 0xffffffff) >>> 0;
-  }
-  function chunk(type, data) {
-    const len = Buffer.alloc(4);
-    len.writeUInt32BE(data.length, 0);
-    const t = Buffer.from(type, 'ascii');
-    const crc = Buffer.alloc(4);
-    crc.writeUInt32BE(crc32(Buffer.concat([t, data])), 0);
-    return Buffer.concat([len, t, data, crc]);
-  }
-
-  const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(w, 0);
-  ihdr.writeUInt32BE(h, 4);
-  ihdr[8] = 8;
-  ihdr[9] = 6;
-  return Buffer.concat([
-    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
-    chunk('IHDR', ihdr),
-    chunk('IDAT', zlib.deflateSync(raw)),
-    chunk('IEND', Buffer.alloc(0))
-  ]);
 }
 
 function formatIstDate(date = new Date()) {

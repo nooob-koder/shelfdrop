@@ -29,6 +29,7 @@ function mapBookFromDb(row) {
     downloadCount: Number(row.download_count || 0),
     fileDeleted: Boolean(row.file_deleted),
     isNews: Boolean(row.is_news),
+    itemType: row.item_type || (row.is_news ? 'news' : 'book'),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     deliveredAt: row.delivered_at || null,
@@ -283,7 +284,8 @@ class SupabaseBookStore {
       series_index: book.seriesIndex || '',
       download_count: 0,
       file_deleted: false,
-      is_news: Boolean(book.isNews),
+      is_news: Boolean(book.isNews || book.itemType === 'news'),
+      item_type: book.itemType || (book.isNews ? 'news' : 'book'),
       created_at: now,
       updated_at: now
     };
@@ -583,7 +585,8 @@ class InMemoryBookStore {
       seriesIndex: book.seriesIndex || '',
       downloadCount: 0,
       fileDeleted: false,
-      isNews: Boolean(book.isNews),
+      isNews: Boolean(book.isNews || book.itemType === 'news'),
+      itemType: book.itemType || (book.isNews ? 'news' : 'book'),
       createdAt: now,
       updatedAt: now,
       deliveredAt: null,

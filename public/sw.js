@@ -1,4 +1,4 @@
-const CACHE_NAME = 'kindrop-shell-v8';
+const CACHE_NAME = 'kindrop-shell-v9';
 const SHELL_ASSETS = [
   '/',
   '/styles.css',
@@ -59,14 +59,25 @@ self.addEventListener('fetch', (event) => {
         try {
           const formData = await event.request.formData();
           const file = formData.get('file');
-          if (file) {
+          if (file && file.size > 0) {
             await saveSharedFile(file);
             return Response.redirect('/?shared=1', 303);
+          }
+          const rawUrl = String(formData.get('url') || '');
+          const rawText = String(formData.get('text') || '');
+          const rawTitle = String(formData.get('title') || '');
+          const match = (rawUrl || rawText).match(/https?:\/\/[^\s<>"')\]}]+/i);
+          if (match) {
+            const cleanUrl = match[0].replace(/[.,;!?]+$/, '');
+            return Response.redirect(
+              `/?articleUrl=${encodeURIComponent(cleanUrl)}&articleTitle=${encodeURIComponent(rawTitle)}`,
+              303
+            );
           }
         } catch {
           // fallback redirect
         }
-        return Response.redirect('/?error=Could+not+read+shared+file', 303);
+        return Response.redirect('/?error=Could+not+read+shared+item', 303);
       })()
     );
     return;

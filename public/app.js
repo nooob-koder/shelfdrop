@@ -75,6 +75,10 @@ const els = {
   newsIncludeImages: document.getElementById('news-include-images'),
   newsMaxPerTopic: document.getElementById('news-max-per-topic'),
 
+  articleForm: document.getElementById('article-form'),
+  articleUrlInput: document.getElementById('article-url-input'),
+  btnSendArticle: document.getElementById('btn-send-article'),
+
   toast: document.getElementById('toast')
 };
 
@@ -563,11 +567,16 @@ function renderBooks() {
     }
     metaRow.appendChild(statusBadge);
 
-    if (book.isNews) {
+    if (book.isNews || book.itemType === 'news') {
       const newsBadge = document.createElement('span');
       newsBadge.className = 'badge badge-news';
       newsBadge.textContent = 'Morning Paper';
       metaRow.appendChild(newsBadge);
+    } else if (book.itemType === 'article') {
+      const artBadge = document.createElement('span');
+      artBadge.className = 'badge badge-news';
+      artBadge.textContent = 'Web Article';
+      metaRow.appendChild(artBadge);
     }
 
     if (book.converted) {
@@ -1081,6 +1090,36 @@ els.btnNewsGenerate.addEventListener('click', async () => {
   }
 });
 
+async function sendArticleUrl(url, titleHint = '') {
+  const trimmed = String(url || '').trim();
+  if (!trimmed) return;
+  els.btnSendArticle.disabled = true;
+  const orig = els.btnSendArticle.textContent;
+  els.btnSendArticle.textContent = 'Formatting…';
+  els.articleUrlInput.value = trimmed;
+
+  try {
+    const res = await apiJson('/api/articles', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: trimmed, titleHint })
+    });
+    els.articleUrlInput.value = '';
+    await refreshBooks();
+    showToast(`Article queued (${res.readMinutes} min read)!`);
+  } catch (err) {
+    showToast(err.message);
+  } finally {
+    els.btnSendArticle.disabled = false;
+    els.btnSendArticle.textContent = orig;
+  }
+}
+
+els.articleForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  await sendArticleUrl(els.articleUrlInput.value);
+});
+
 window.addEventListener('beforeinstallprompt', (e) => {
   e.preventDefault();
   state.deferredPrompt = e;
@@ -1104,6 +1143,8 @@ async function init() {
 
   const params = new URLSearchParams(window.location.search);
   const shared = params.get('shared');
+  const articleUrl = params.get('articleUrl');
+  const articleTitle = params.get('articleTitle') || '';
   const errParam = params.get('error');
 
   if (shared) {
@@ -1114,6 +1155,9 @@ async function init() {
     } catch {
       showToast('Could not open shared file');
     }
+  } else if (articleUrl) {
+    window.history.replaceState({}, '', '/');
+    await sendArticleUrl(articleUrl, articleTitle);
   } else if (errParam) {
     window.history.replaceState({}, '', '/');
     showToast(errParam);
