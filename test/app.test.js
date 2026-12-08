@@ -23,7 +23,9 @@ const {
   sanitizeArticleXhtml
 } = await import('../src/epubHelpers.js');
 const {
+  parseAndConvertFb2,
   parseAndConvertMobi,
+  parseAndConvertTxt,
   parseEpub,
   parseFilenameFallback,
   updateEpub
@@ -418,4 +420,178 @@ test('web article helpers, OPDS article category, SSRF protection, and share-tar
     baseUrl
   );
   assert.match(opdsXml, /<category term="article" label="Article"\/>/);
+});
+
+test('clean E-Ink formatting restyles messy EPUBs, converts TXT & FB2, and toggles in settings', async () => {
+  // 1. Clean E-Ink EPUB restyling keeps TOC/images & strips publisher CSS/inline font styles
+  const messyZip = new JSZip();
+  messyZip.file('mimetype', 'application/epub+zip', { compression: 'STORE' });
+  messyZip.file(
+    'META-INF/container.xml',
+    '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>'
+  );
+  messyZip.file('OEBPS/Styles/publisher.css', 'p { font-family: Arial; text-indent: 3em; line-height: 1.0; }');
+  messyZip.file(
+    'OEBPS/Text/chapter1.xhtml',
+    `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head>
+  <title>Chapter One</title>
+  <link rel="stylesheet" href="../Styles/publisher.css" type="text/css"/>
+  <style>body { color: #333; margin: 0; }</style>
+</head>
+<body style="font-family: Comic Sans MS; line-height: 1.0;">
+  <h1>Chapter One</h1>
+  <p style="text-indent: 2em; font-size: 9px; page-break-before: always;"><font face="Arial">Clean paragraph text.</font></p>
+  <p>&nbsp;</p>
+  <p>&nbsp;</p>
+  <p>Second paragraph.</p>
+</body>
+</html>`
+  );
+  messyZip.file(
+    'OEBPS/Text/cover.xhtml',
+    '<html><body><svg xmlns="http://www.w3.org/2000/svg"><image href="../cover.jpg"/></svg></body></html>'
+  );
+  messyZip.file(
+    'OEBPS/content.opf',
+    `<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" unique-identifier="id" version="2.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Messy Book</dc:title><dc:creator>Author</dc:creator></metadata>
+  <manifest>
+    <item id="css" href="Styles/publisher.css" media-type="text/css"/>
+    <item id="cov" href="Text/cover.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch1" href="Text/chapter1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine><itemref idref="cov"/><itemref idref="ch1"/></spine>
+</package>`
+  );
+
+  const messyBytes = await messyZip.generateAsync({ type: 'uint8array' });
+  const cleanedBytes = await updateEpub(
+    messyBytes.buffer,
+    { title: 'Clean Book', authors: 'Author' },
+    undefined,
+    JSZip,
+    { cleanFormatting: true }
+  );
+  const cleanedZip = await JSZip.loadAsync(cleanedBytes);
+  const cleanCss = await cleanedZip.file('OEBPS/kindrop-clean.css').async('string');
+  assert.match(cleanCss, /line-height: 1\.58/);
+
+  const ch1Out = await cleanedZip.file('OEBPS/Text/chapter1.xhtml').async('string');
+  assert.doesNotMatch(ch1Out, /publisher\.css/);
+  assert.doesNotMatch(ch1Out, /Comic Sans/);
+  assert.doesNotMatch(ch1Out, /<font/);
+  assert.match(ch1Out, /\.\.\/kindrop-clean\.css/);
+  assert.match(ch1Out, /page-break-before:\s*always/);
+  assert.match(ch1Out, /scene-break/);
+  assert.match(ch1Out, /Clean paragraph text\./);
+
+  // SVG cover wrapper page stays untouched
+  const covOut = await cleanedZip.file('OEBPS/Text/cover.xhtml').async('string');
+  assert.doesNotMatch(covOut, /kindrop-clean\.css/);
+
+  // cleanFormatting: false leaves publisher CSS intact
+  const untouchedBytes = await updateEpub(
+    messyBytes.buffer,
+    { title: 'Original Format', authors: 'Author' },
+    undefined,
+    JSZip,
+    { cleanFormatting: false }
+  );
+  const untouchedZip = await JSZip.loadAsync(untouchedBytes);
+  assert.equal(untouchedZip.file('OEBPS/kindrop-clean.css'), null);
+  const ch1Orig = await untouchedZip.file('OEBPS/Text/chapter1.xhtml').async('string');
+  assert.match(ch1Orig, /publisher\.css/);
+
+  // 2. TXT -> multi-chapter clean E-Ink EPUB
+  const txtSample = [
+    'Chapter 1: The Beginning',
+    '',
+    'First wrapped line',
+    'continues cleanly here.',
+    '',
+    '* * *',
+    '',
+    'Chapter 2: Moving On',
+    '',
+    'Another crisp paragraph.'
+  ].join('\n');
+  const txtRes = await parseAndConvertTxt(
+    new TextEncoder().encode(txtSample).buffer,
+    'Jane Doe - Sample Story.txt',
+    JSZip
+  );
+  assert.equal(txtRes.metadata.title, 'Sample Story');
+  assert.equal(txtRes.metadata.authors, 'Jane Doe');
+  const txtZip = await JSZip.loadAsync(txtRes.epubBytes);
+  const txtCss = await txtZip.file('OEBPS/styles.css').async('string');
+  assert.match(txtCss, /line-height: 1\.58/);
+  const txtNcx = await txtZip.file('OEBPS/toc.ncx').async('string');
+  assert.match(txtNcx, /Chapter 1: The Beginning/);
+  assert.match(txtNcx, /Chapter 2: Moving On/);
+  const txtCh1 = await txtZip.file('OEBPS/chapter_001.xhtml').async('string');
+  assert.match(txtCh1, /First wrapped line continues cleanly here\./);
+  assert.match(txtCh1, /scene-break/);
+
+  // 3. FB2 -> clean E-Ink EPUB with embedded cover & metadata
+  const tinyPngB64 = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d
+  ]).toString('base64');
+  const fb2Sample = `<?xml version="1.0" encoding="utf-8"?>
+<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink">
+  <description>
+    <title-info>
+      <genre>sci_fi</genre>
+      <author><first-name>Isaac</first-name><last-name>Asimov</last-name></author>
+      <book-title>Foundation Test</book-title>
+      <coverpage><image l:href="#cover.png"/></coverpage>
+      <lang>en</lang>
+      <sequence name="Foundation" number="1"/>
+    </title-info>
+  </description>
+  <body>
+    <section>
+      <title><p>Part I</p></title>
+      <epigraph><p>Knowledge is power.</p></epigraph>
+      <p>Hari Seldon arrived on <emphasis>Trantor</emphasis>.</p>
+      <empty-line/>
+      <p>The stars waited.</p>
+    </section>
+  </body>
+  <binary id="cover.png" content-type="image/png">${tinyPngB64}</binary>
+</FictionBook>`;
+  const fb2Res = await parseAndConvertFb2(
+    new TextEncoder().encode(fb2Sample).buffer,
+    'foundation.fb2',
+    JSZip
+  );
+  assert.equal(fb2Res.metadata.title, 'Foundation Test');
+  assert.equal(fb2Res.metadata.authors, 'Isaac Asimov');
+  assert.equal(fb2Res.metadata.series, 'Foundation');
+  assert.equal(fb2Res.coverMime, 'image/png');
+  assert.ok(fb2Res.coverBytes && fb2Res.coverBytes.length > 0);
+  const fb2Zip = await JSZip.loadAsync(fb2Res.epubBytes);
+  const fb2Ch1 = await fb2Zip.file('OEBPS/chapter_001.xhtml').async('string');
+  assert.match(fb2Ch1, /<blockquote><p>Knowledge is power\.<\/p><\/blockquote>/);
+  assert.match(fb2Ch1, /<em>Trantor<\/em>/);
+  assert.match(fb2Ch1, /scene-break/);
+
+  // 4. Settings endpoint persists cleanBookFormatting toggle
+  const setBefore = await (await fetch(`${baseUrl}/api/settings`)).json();
+  assert.equal(setBefore.settings.cleanBookFormatting, true);
+  const setOff = await (
+    await fetch(`${baseUrl}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cleanBookFormatting: false })
+    })
+  ).json();
+  assert.equal(setOff.settings.cleanBookFormatting, false);
+  await fetch(`${baseUrl}/api/settings`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ cleanBookFormatting: true })
+  });
 });

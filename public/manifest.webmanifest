@@ -44,6 +44,7 @@
             ".azw3",
             ".fb2",
             ".txt",
+            "text/plain",
             "application/epub+zip",
             "application/x-mobipocket-ebook",
             "application/octet-stream"

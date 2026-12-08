@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#C85D37" />
-  <meta name="description" content="Upload EPUB or MOBI books, attach covers & metadata, and send wirelessly to KOReader." />
+  <meta name="description" content="Upload EPUB, MOBI, FB2, or TXT books, apply clean e-ink formatting, attach covers, and send wirelessly to KOReader." />
   <title>KinDrop — Kindle Wireless Inbox</title>
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
@@ -63,7 +63,7 @@
     <main class="main-content">
       <section class="upload-section">
         <label id="drop-zone" class="drop-zone" for="file-input" tabindex="0">
-          <input id="file-input" type="file" accept=".epub,.mobi,.azw,.azw3" class="sr-only" />
+          <input id="file-input" type="file" accept=".epub,.mobi,.azw,.azw3,.txt,.fb2" class="sr-only" />
           <div id="drop-idle" class="drop-inner">
             <div class="drop-icon">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -73,7 +73,7 @@
               </svg>
             </div>
             <h2>Drop or choose an ebook</h2>
-            <p>Best with <strong>EPUB</strong> (also reads &amp; converts standard <strong>MOBI</strong>). Fetches cover art automatically.</p>
+            <p>Supports <strong>EPUB, MOBI, FB2 &amp; TXT</strong>. Restyles books for crisp e-ink reading &amp; fetches covers.</p>
             <span class="cta-chip">Choose File</span>
           </div>
           <div id="drop-busy" class="drop-inner hidden">
@@ -141,7 +141,7 @@
             </svg>
           </div>
           <h3>Your Kindle shelf is clear</h3>
-          <p>Upload an EPUB or MOBI above. Once you download it in KOReader, the server automatically cleans up the file.</p>
+          <p>Upload an EPUB, MOBI, FB2, or TXT above. Once you download it in KOReader, the server automatically cleans up the file.</p>
         </div>
       </section>
     </main>
@@ -248,6 +248,14 @@
               </div>
             </div>
           </details>
+
+          <label id="review-clean-wrap" class="toggle-row hidden">
+            <div>
+              <span class="field-label">Clean E-Ink formatting</span>
+              <p class="muted-small">Applies crisp spacing, Georgia serif &amp; balanced margins while keeping TOC and images.</p>
+            </div>
+            <input id="field-clean-formatting" type="checkbox" checked />
+          </label>
 
           <div class="modal-footer">
             <button id="btn-discard-draft" class="ghost-btn" type="button">Discard</button>
@@ -387,6 +395,14 @@
       </div>
 
       <form id="settings-form" class="modal-body meta-form">
+        <label class="toggle-row">
+          <div>
+            <span class="field-label">Clean E-Ink book formatting</span>
+            <p class="muted-small">Restyles uploaded EPUB, MOBI, FB2 &amp; TXT books with crisp typography and paragraph spacing.</p>
+          </div>
+          <input id="setting-clean-formatting" type="checkbox" checked />
+        </label>
+
         <label class="toggle-row">
           <div>
             <span class="field-label">Auto-delete after Kindle download</span>

@@ -230,6 +230,316 @@ function detectImageMime(bytes) {
   return 'image/jpeg';
 }
 
+export const KINDROP_EINK_CSS = `html, body {
+  font-family: Georgia, "Times New Roman", serif;
+  line-height: 1.58;
+  margin: 1.15em;
+  padding: 0;
+  color: #111111;
+  background: transparent;
+}
+.book-header {
+  border-bottom: 2px solid #111111;
+  padding-bottom: 0.8em;
+  margin-bottom: 1.25em;
+}
+.book-kicker {
+  font-family: sans-serif;
+  font-size: 0.76em;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: #555555;
+  margin: 0 0 0.45em;
+  text-align: left;
+}
+.book-byline {
+  font-family: sans-serif;
+  font-size: 0.85em;
+  color: #444444;
+  margin: 0;
+  text-align: left;
+}
+h1, h2, h3, h4 {
+  font-family: Georgia, "Times New Roman", serif;
+  margin: 1.2em 0 0.45em;
+  line-height: 1.25;
+  text-align: left;
+  page-break-after: avoid;
+}
+h1 {
+  font-size: 1.5em;
+  border-bottom: 1.5px solid #222222;
+  padding-bottom: 0.35em;
+}
+h2 {
+  font-size: 1.25em;
+}
+h3 {
+  font-size: 1.1em;
+}
+p {
+  margin: 0 0 0.85em;
+  text-indent: 0;
+  text-align: justify;
+  line-height: 1.58;
+}
+blockquote {
+  margin: 0.9em 1.2em;
+  padding-left: 0.85em;
+  border-left: 3px solid #999999;
+  font-style: italic;
+}
+.verse {
+  margin: 0 0 0.4em 1.2em;
+  text-align: left;
+  font-style: italic;
+}
+.scene-break {
+  text-align: center;
+  margin: 1.1em 0;
+  color: #666666;
+  letter-spacing: 0.25em;
+}
+.lead-img {
+  margin: 0.8em 0 1em;
+  text-align: center;
+}
+.caption {
+  font-family: sans-serif;
+  font-size: 0.78em;
+  color: #555555;
+  text-align: center;
+  margin-top: -0.4em;
+}
+ul, ol {
+  margin: 0.5em 0 0.9em 1.4em;
+  padding: 0;
+}
+li {
+  margin-bottom: 0.35em;
+  line-height: 1.52;
+}
+img, svg {
+  max-width: 100%;
+  height: auto;
+}
+pre, code {
+  font-family: monospace;
+  font-size: 0.88em;
+  white-space: pre-wrap;
+}`;
+
+const STRIPPED_STYLE_PROPS = new Set([
+  'font-family',
+  'font-size',
+  'font-weight',
+  'line-height',
+  'margin',
+  'margin-top',
+  'margin-right',
+  'margin-bottom',
+  'margin-left',
+  'padding',
+  'padding-top',
+  'padding-right',
+  'padding-bottom',
+  'padding-left',
+  'text-indent',
+  'text-align',
+  'color',
+  'background',
+  'background-color',
+  'letter-spacing',
+  'word-spacing'
+]);
+
+function filterInlineStyle(styleValue) {
+  const kept = [];
+  for (const decl of String(styleValue || '').split(';')) {
+    const colonIdx = decl.indexOf(':');
+    if (colonIdx === -1) continue;
+    const prop = decl.slice(0, colonIdx).trim().toLowerCase();
+    const val = decl.slice(colonIdx + 1).trim();
+    if (!prop || !val || STRIPPED_STYLE_PROPS.has(prop)) continue;
+    kept.push(`${prop}: ${val}`);
+  }
+  return kept.join('; ');
+}
+
+function computeRelativeHref(fromFilePath, toFilePath) {
+  const fromParts = String(fromFilePath || '').split('/').slice(0, -1).filter(Boolean);
+  const toParts = String(toFilePath || '').split('/').filter(Boolean);
+  let common = 0;
+  while (common < fromParts.length && common < toParts.length && fromParts[common] === toParts[common]) {
+    common++;
+  }
+  const ups = Array(fromParts.length - common).fill('..');
+  return [...ups, ...toParts.slice(common)].join('/') || toParts[toParts.length - 1] || '';
+}
+
+function cleanChapterXhtml(xhtml, cssRelativeHref) {
+  const bodyMatch = xhtml.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i);
+  const innerBody = bodyMatch ? bodyMatch[1] : xhtml;
+  const textOnly = innerBody
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;|&#160;/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Preserve cover / SVG full-bleed image wrapper pages untouched
+  if ((/<svg\b/i.test(innerBody) || /<img\b/i.test(innerBody)) && textOnly.length < 40) {
+    return xhtml;
+  }
+
+  let out = xhtml
+    .replace(/<link\b[^>]*rel\s*=\s*["'][^"']*stylesheet[^"']*["'][^>]*\/?>\s*/gi, '')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>\s*/gi, '')
+    .replace(/<\/?font\b[^>]*>/gi, '')
+    .replace(/\s+(?:bgcolor|text|align)\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
+    .replace(/\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/gi, (_m, dq, sq) => {
+      const cleaned = filterInlineStyle(dq ?? sq ?? '');
+      return cleaned ? ` style="${cleaned}"` : '';
+    })
+    .replace(
+      /(?:<p\b[^>]*>\s*(?:&nbsp;|&#160;|&#xa0;|\u00a0|<br\s*\/?>)*\s*<\/p>\s*){2,}/gi,
+      '<div class="scene-break">* * *</div>\n'
+    )
+    .replace(/<p\b[^>]*>\s*(?:&nbsp;|&#160;|&#xa0;|\u00a0)\s*<\/p>\s*/gi, '');
+
+  const linkTag = `  <link rel="stylesheet" type="text/css" href="${escapeXml(cssRelativeHref)}"/>\n`;
+  if (/<\/head>/i.test(out)) {
+    out = out.replace(/<\/head>/i, `${linkTag}</head>`);
+  } else if (/<html\b[^>]*>/i.test(out)) {
+    out = out.replace(/<html\b[^>]*>/i, (m) => `${m}\n<head>\n${linkTag}</head>`);
+  }
+  return out;
+}
+
+function makeBookHeaderHtml(metadata) {
+  const title = escapeXml(metadata?.title || 'Untitled Book');
+  const authors = metadata?.authors ? `<p class="book-byline">${escapeXml(metadata.authors)}</p>` : '';
+  return `<div class="book-header">
+  <p class="book-kicker">KinDrop Edition</p>
+  <h1>${title}</h1>
+  ${authors}
+</div>`;
+}
+
+async function buildFormattedEpub({ JSZipImpl, metadata, chapters, images = [], cover = null }) {
+  const zip = new JSZipImpl();
+  zip.file('mimetype', 'application/epub+zip', { compression: 'STORE' });
+  zip.file(
+    'META-INF/container.xml',
+    `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`
+  );
+
+  zip.file('OEBPS/styles.css', KINDROP_EINK_CSS);
+
+  const safeChapters =
+    chapters.length > 0
+      ? chapters
+      : [{ id: 'chap-1', filename: 'chapter_001.xhtml', title: metadata.title || 'Book', bodyHtml: '<p></p>' }];
+
+  for (const chap of safeChapters) {
+    const xhtml = `<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head>
+  <title>${escapeXml(chap.title || metadata.title || 'Book')}</title>
+  <link rel="stylesheet" type="text/css" href="styles.css"/>
+</head>
+<body>
+${chap.bodyHtml}
+</body>
+</html>`;
+    zip.file(`OEBPS/${chap.filename}`, xhtml);
+  }
+
+  for (const im of images) {
+    zip.file(`OEBPS/${im.href}`, im.bytes);
+  }
+
+  let coverManifest = '';
+  let coverMeta = '';
+  if (cover?.bytes) {
+    const coverExt = cover.mime === 'image/png' ? 'png' : cover.mime === 'image/gif' ? 'gif' : 'jpg';
+    const coverHref = `kindrop-cover.${coverExt}`;
+    zip.file(`OEBPS/${coverHref}`, cover.bytes);
+    coverMeta = `\n    <meta name="cover" content="kindrop-cover"/>`;
+    coverManifest = `\n    <item id="kindrop-cover" href="${coverHref}" media-type="${escapeXml(cover.mime || 'image/jpeg')}" properties="cover-image"/>`;
+  }
+
+  const bookId = `urn:uuid:${globalThis.crypto?.randomUUID?.() || Date.now()}`;
+  const navPoints = safeChapters
+    .map(
+      (chap, idx) => `    <navPoint id="nav-${idx + 1}" playOrder="${idx + 1}">
+      <navLabel><text>${escapeXml(chap.title || `Chapter ${idx + 1}`)}</text></navLabel>
+      <content src="${chap.filename}"/>
+    </navPoint>`
+    )
+    .join('\n');
+
+  zip.file(
+    'OEBPS/toc.ncx',
+    `<?xml version="1.0" encoding="UTF-8"?>
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+  <head><meta name="dtb:uid" content="${escapeXml(bookId)}"/></head>
+  <docTitle><text>${escapeXml(metadata.title || 'Untitled Book')}</text></docTitle>
+  <navMap>
+${navPoints}
+  </navMap>
+</ncx>`
+  );
+
+  const chapterManifest = safeChapters
+    .map(
+      (chap) =>
+        `    <item id="${escapeXml(chap.id)}" href="${chap.filename}" media-type="application/xhtml+xml"/>`
+    )
+    .join('\n');
+  const imageManifest = images
+    .map(
+      (im, i) => `    <item id="img-${i + 1}" href="${im.href}" media-type="${escapeXml(im.mime)}"/>`
+    )
+    .join('\n');
+  const spineItems = safeChapters
+    .map((chap) => `    <itemref idref="${escapeXml(chap.id)}"/>`)
+    .join('\n');
+
+  zip.file(
+    'OEBPS/content.opf',
+    `<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" unique-identifier="bookid" version="2.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">
+    <dc:identifier id="bookid">${escapeXml(bookId)}</dc:identifier>
+    <dc:title>${escapeXml(metadata.title || 'Untitled Book')}</dc:title>
+    <dc:creator>${escapeXml(metadata.authors || 'Unknown Author')}</dc:creator>
+    <dc:language>${escapeXml(metadata.language || 'en')}</dc:language>${coverMeta}
+  </metadata>
+  <manifest>
+    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+    <item id="css" href="styles.css" media-type="text/css"/>
+${chapterManifest}${imageManifest ? `\n${imageManifest}` : ''}${coverManifest}
+  </manifest>
+  <spine toc="ncx">
+${spineItems}
+  </spine>
+</package>`
+  );
+
+  return await zip.generateAsync({
+    type: 'uint8array',
+    mimeType: 'application/epub+zip',
+    compression: 'DEFLATE',
+    compressionOptions: { level: 6 }
+  });
+}
+
 function getAllTagMatches(xml, tagName) {
   const escaped = tagName.replace(':', '\\:');
   const re = new RegExp(`<${escaped}(?:\\s+([^>]*))?>([\\s\\S]*?)</${escaped}>`, 'gi');
@@ -363,11 +673,12 @@ export async function parseEpub(arrayBuffer, filename, JSZipLib) {
  * Rewrite metadata and optionally embed/replace/clear the cover inside an EPUB.
  * coverAction: undefined (keep existing), null (remove cover), or { bytes: Uint8Array, mime: string }.
  */
-export async function updateEpub(arrayBuffer, metadata, coverAction, JSZipLib) {
+export async function updateEpub(arrayBuffer, metadata, coverAction, JSZipLib, options = {}) {
   const JSZipImpl = JSZipLib || globalThis.JSZip;
   const zip = await JSZipImpl.loadAsync(arrayBuffer);
   const { opfPath, opfXml } = await locateOpf(zip);
   const opfDir = opfPath.includes('/') ? opfPath.slice(0, opfPath.lastIndexOf('/') + 1) : '';
+  const cleanFormatting = options?.cleanFormatting === true;
 
   const metaOpenMatch = opfXml.match(/<metadata\b[^>]*>/i);
   const metaCloseIdx = opfXml.search(/<\/metadata>/i);
@@ -462,6 +773,46 @@ export async function updateEpub(arrayBuffer, metadata, coverAction, JSZipLib) {
       /<\/manifest>/i,
       `    <item id="kindrop-cover" href="${coverHref}" media-type="${coverAction.mime || 'image/jpeg'}" properties="cover-image"/>\n  </manifest>`
     );
+  }
+
+  if (cleanFormatting) {
+    const cleanCssHref = 'kindrop-clean.css';
+    const cleanCssZipPath = `${opfDir}${cleanCssHref}`;
+    zip.file(cleanCssZipPath, KINDROP_EINK_CSS);
+
+    updatedOpf = updatedOpf.replace(
+      /<item\b[^>]*id\s*=\s*["']kindrop-clean-css["'][^>]*\/?>\s*/gi,
+      ''
+    );
+    updatedOpf = updatedOpf.replace(
+      /<\/manifest>/i,
+      `    <item id="kindrop-clean-css" href="${cleanCssHref}" media-type="text/css"/>\n  </manifest>`
+    );
+
+    const itemRe = /<item\s+([^>]*?)\/?>/gi;
+    let m;
+    const htmlItems = [];
+    while ((m = itemRe.exec(updatedOpf)) !== null) {
+      const attrs = parseAttrs(m[1] || '');
+      const mt = (attrs['media-type'] || '').toLowerCase();
+      const href = attrs.href || '';
+      if (
+        mt === 'application/xhtml+xml' ||
+        mt === 'text/html' ||
+        /\.(?:xhtml|html?)$/i.test(href)
+      ) {
+        htmlItems.push(href);
+      }
+    }
+
+    for (const href of htmlItems) {
+      const zipPath = resolveZipPath(opfDir, href);
+      const entry = zip.file(zipPath);
+      if (!entry) continue;
+      const rawHtml = await entry.async('string');
+      const relCss = computeRelativeHref(zipPath, cleanCssZipPath);
+      zip.file(zipPath, cleanChapterXhtml(rawHtml, relCss));
+    }
   }
 
   zip.file(opfPath, updatedOpf);
@@ -668,91 +1019,341 @@ export async function parseAndConvertMobi(arrayBuffer, filename, JSZipLib) {
     .replace(/<mbp:pagebreak\s*\/?>/gi, '<div style="page-break-before:always;"></div>');
 
   const bodyMatch = htmlContent.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
-  const bodyInner = bodyMatch ? bodyMatch[1] : htmlContent;
+  const rawBody = bodyMatch ? bodyMatch[1] : htmlContent;
+  const cleanedBody = rawBody
+    .replace(/<\/?font\b[^>]*>/gi, '')
+    .replace(/\s+(?:bgcolor|text|align)\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
+    .replace(/\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/gi, (_m, dq, sq) => {
+      const kept = filterInlineStyle(dq ?? sq ?? '');
+      return kept ? ` style="${kept}"` : '';
+    });
 
-  const zip = new JSZipImpl();
-  zip.file('mimetype', 'application/epub+zip', { compression: 'STORE' });
-  zip.file(
-    'META-INF/container.xml',
-    `<?xml version="1.0" encoding="UTF-8"?>
-<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
-  <rootfiles>
-    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
-  </rootfiles>
-</container>`
-  );
-
-  const imageManifest = images
-    .map(
-      (im, i) =>
-        `    <item id="img-${i}" href="${im.href}" media-type="${im.mime}"/>`
-    )
-    .join('\n');
-
-  for (const im of images) {
-    zip.file(`OEBPS/${im.href}`, im.bytes);
-  }
-
-  const bookId = `urn:uuid:${globalThis.crypto?.randomUUID?.() || Date.now()}`;
-  const contentXhtml = `<?xml version="1.0" encoding="utf-8"?>
-<!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml">
-<head>
-  <title>${escapeXml(cleanMetadata.title)}</title>
-  <style>
-    body { font-family: serif; line-height: 1.5; margin: 1em; }
-    img { max-width: 100%; height: auto; }
-  </style>
-</head>
-<body>
-${bodyInner}
-</body>
-</html>`;
-
-  zip.file('OEBPS/book.xhtml', contentXhtml);
-
-  const ncxXml = `<?xml version="1.0" encoding="UTF-8"?>
-<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
-  <head><meta name="dtb:uid" content="${escapeXml(bookId)}"/></head>
-  <docTitle><text>${escapeXml(cleanMetadata.title)}</text></docTitle>
-  <navMap>
-    <navPoint id="nav-1" playOrder="1">
-      <navLabel><text>${escapeXml(cleanMetadata.title)}</text></navLabel>
-      <content src="book.xhtml"/>
-    </navPoint>
-  </navMap>
-</ncx>`;
-  zip.file('OEBPS/toc.ncx', ncxXml);
-
-  const opfXml = `<?xml version="1.0" encoding="utf-8"?>
-<package xmlns="http://www.idpf.org/2007/opf" unique-identifier="bookid" version="2.0">
-  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">
-    <dc:identifier id="bookid">${escapeXml(bookId)}</dc:identifier>
-    <dc:title>${escapeXml(cleanMetadata.title)}</dc:title>
-    <dc:creator>${escapeXml(cleanMetadata.authors || 'Unknown Author')}</dc:creator>
-    <dc:language>${escapeXml(cleanMetadata.language || 'en')}</dc:language>
-  </metadata>
-  <manifest>
-    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
-    <item id="book" href="book.xhtml" media-type="application/xhtml+xml"/>
-${imageManifest}
-  </manifest>
-  <spine toc="ncx">
-    <itemref idref="book"/>
-  </spine>
-</package>`;
-  zip.file('OEBPS/content.opf', opfXml);
-
-  const epubBytes = await zip.generateAsync({
-    type: 'uint8array',
-    mimeType: 'application/epub+zip',
-    compression: 'DEFLATE',
-    compressionOptions: { level: 6 }
+  const epubBytes = await buildFormattedEpub({
+    JSZipImpl,
+    metadata: cleanMetadata,
+    chapters: [
+      {
+        id: 'book',
+        filename: 'book.xhtml',
+        title: cleanMetadata.title,
+        bodyHtml: `${makeBookHeaderHtml(cleanMetadata)}\n${cleanedBody}`
+      }
+    ],
+    images,
+    cover: coverImg
   });
 
   return {
     passthroughMobi: false,
     metadata: cleanMetadata,
+    coverBytes: coverImg?.bytes || null,
+    coverMime: coverImg?.mime || '',
+    epubBytes
+  };
+}
+
+function decodeBase64Bytes(b64) {
+  const cleaned = String(b64 || '').replace(/\s+/g, '');
+  if (!cleaned) return new Uint8Array(0);
+  if (typeof globalThis.atob === 'function') {
+    const bin = globalThis.atob(cleaned);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  return new Uint8Array(Buffer.from(cleaned, 'base64'));
+}
+
+function decodeXmlBytes(bytes) {
+  const head = TEXT_DECODER_UTF8.decode(bytes.subarray(0, Math.min(256, bytes.length)));
+  const encMatch = head.match(/encoding\s*=\s*["']([^"']+)["']/i);
+  const encoding = (encMatch?.[1] || 'utf-8').toLowerCase();
+  try {
+    return new TextDecoder(encoding).decode(bytes);
+  } catch {
+    return TEXT_DECODER_UTF8.decode(bytes);
+  }
+}
+
+function extractTopLevelBlocks(xml, tagName) {
+  const openRe = new RegExp(`<${tagName}(?:\\s[^>]*)?>`, 'gi');
+  const closeRe = new RegExp(`</${tagName}>`, 'gi');
+  const tokenRe = new RegExp(`<(/?)${tagName}(?:\\s[^>]*)?>`, 'gi');
+  const blocks = [];
+  let depth = 0;
+  let startInner = -1;
+  let m;
+
+  while ((m = tokenRe.exec(xml)) !== null) {
+    const isClose = m[1] === '/';
+    const isSelfClose = !isClose && m[0].endsWith('/>');
+    if (isSelfClose) continue;
+
+    if (!isClose) {
+      if (depth === 0) startInner = m.index + m[0].length;
+      depth++;
+    } else if (depth > 0) {
+      depth--;
+      if (depth === 0 && startInner >= 0) {
+        blocks.push(xml.slice(startInner, m.index));
+        startInner = -1;
+      }
+    }
+  }
+  void openRe;
+  void closeRe;
+  return blocks;
+}
+
+const TXT_HEADING_RE =
+  /^(?:chapter\s+(?:\d+|[ivxlcdm]+|[a-z]+)(?:[:.\s-].*)?|part\s+(?:\d+|[ivxlcdm]+|[a-z]+)(?:[:.\s-].*)?|book\s+(?:\d+|[ivxlcdm]+)(?:[:.\s-].*)?|prologue|epilogue|introduction|preface)$/i;
+
+/**
+ * Convert a plain .txt book into a multi-chapter e-ink formatted EPUB.
+ */
+export async function parseAndConvertTxt(arrayBuffer, filename, JSZipLib) {
+  const JSZipImpl = JSZipLib || globalThis.JSZip;
+  const bytes = new Uint8Array(arrayBuffer);
+  if (bytes.length < 2) {
+    throw new Error('The selected text file is empty.');
+  }
+
+  let text = TEXT_DECODER_UTF8.decode(bytes);
+  if (text.includes('\uFFFD')) {
+    text = TEXT_DECODER_WIN1252.decode(bytes);
+  }
+  text = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+
+  const fallback = parseFilenameFallback(filename);
+  const metadata = sanitizeExtractedMetadata(
+    {
+      title: fallback.title,
+      authors: fallback.author,
+      comments: '',
+      publisher: fallback.publisher,
+      publishedDate: fallback.publishedDate,
+      language: 'en',
+      tags: '',
+      isbn: fallback.isbn,
+      series: '',
+      seriesIndex: ''
+    },
+    filename
+  );
+
+  let rawBlocks = text.split(/\n\s*\n+/).map((b) => b.trim()).filter(Boolean);
+  if (rawBlocks.length < 3 && text.length > 1500 && text.includes('\n')) {
+    rawBlocks = text.split('\n').map((b) => b.trim()).filter(Boolean);
+  }
+
+  const chapters = [];
+  let currentTitle = metadata.title || 'Chapter 1';
+  let currentParts = [makeBookHeaderHtml(metadata)];
+  let currentChars = 0;
+
+  const flushChapter = () => {
+    if (currentParts.length === 0) return;
+    const idx = chapters.length + 1;
+    chapters.push({
+      id: `chap-${idx}`,
+      filename: `chapter_${String(idx).padStart(3, '0')}.xhtml`,
+      title: currentTitle,
+      bodyHtml: currentParts.join('\n')
+    });
+    currentParts = [];
+    currentChars = 0;
+  };
+
+  for (const block of rawBlocks) {
+    const joined = block.replace(/\s*\n+\s*/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!joined) continue;
+
+    if (/^(?:\*\s*){3,}$|^[-_=]{3,}$/.test(joined)) {
+      currentParts.push('<div class="scene-break">* * *</div>');
+      continue;
+    }
+
+    if (joined.length <= 90 && TXT_HEADING_RE.test(joined)) {
+      if (currentChars > 0) {
+        flushChapter();
+      }
+      currentTitle = joined;
+      currentParts.push(`<h2>${escapeXml(joined)}</h2>`);
+      continue;
+    }
+
+    if (currentChars > 35000) {
+      flushChapter();
+      currentTitle = `Section ${chapters.length + 1}`;
+      currentParts.push(`<h2>${escapeXml(currentTitle)}</h2>`);
+    }
+
+    currentParts.push(`<p>${escapeXml(joined)}</p>`);
+    currentChars += joined.length;
+  }
+
+  flushChapter();
+
+  const epubBytes = await buildFormattedEpub({
+    JSZipImpl,
+    metadata,
+    chapters
+  });
+
+  return {
+    passthroughMobi: false,
+    metadata,
+    coverBytes: null,
+    coverMime: '',
+    epubBytes
+  };
+}
+
+/**
+ * Convert a FictionBook (.fb2) file into a clean e-ink formatted EPUB with embedded images & cover.
+ */
+export async function parseAndConvertFb2(arrayBuffer, filename, JSZipLib) {
+  const JSZipImpl = JSZipLib || globalThis.JSZip;
+  const bytes = new Uint8Array(arrayBuffer);
+  const xml = decodeXmlBytes(bytes);
+
+  if (!/<FictionBook\b/i.test(xml)) {
+    throw new Error('Invalid FB2 file: missing <FictionBook> root element.');
+  }
+
+  const titleInfoMatch = xml.match(/<title-info\b[^>]*>([\s\S]*?)<\/title-info>/i);
+  const titleInfo = titleInfoMatch ? titleInfoMatch[1] : '';
+  const pubInfoMatch = xml.match(/<publish-info\b[^>]*>([\s\S]*?)<\/publish-info>/i);
+  const pubInfo = pubInfoMatch ? pubInfoMatch[1] : '';
+
+  const fb2Title = stripHtml(titleInfo.match(/<book-title\b[^>]*>([\s\S]*?)<\/book-title>/i)?.[1] || '');
+  const authorMatches = [...titleInfo.matchAll(/<author\b[^>]*>([\s\S]*?)<\/author>/gi)].map((m) => {
+    const block = m[1];
+    const first = stripHtml(block.match(/<first-name\b[^>]*>([\s\S]*?)<\/first-name>/i)?.[1] || '');
+    const mid = stripHtml(block.match(/<middle-name\b[^>]*>([\s\S]*?)<\/middle-name>/i)?.[1] || '');
+    const last = stripHtml(block.match(/<last-name\b[^>]*>([\s\S]*?)<\/last-name>/i)?.[1] || '');
+    return [first, mid, last].filter(Boolean).join(' ');
+  });
+  const fb2Annotation = stripHtml(titleInfo.match(/<annotation\b[^>]*>([\s\S]*?)<\/annotation>/i)?.[1] || '');
+  const fb2Lang = stripHtml(titleInfo.match(/<lang\b[^>]*>([\s\S]*?)<\/lang>/i)?.[1] || '') || 'en';
+  const fb2Genres = [...titleInfo.matchAll(/<genre\b[^>]*>([\s\S]*?)<\/genre>/gi)]
+    .map((m) => stripHtml(m[1]))
+    .filter(Boolean)
+    .slice(0, 6);
+  const seqAttrStr = titleInfo.match(/<sequence\s+([^>]*?)\/?>/i)?.[1] || '';
+  const seqAttrs = parseAttrs(seqAttrStr);
+
+  const fb2Publisher = stripHtml(pubInfo.match(/<publisher\b[^>]*>([\s\S]*?)<\/publisher>/i)?.[1] || '');
+  const fb2Year = stripHtml(pubInfo.match(/<year\b[^>]*>([\s\S]*?)<\/year>/i)?.[1] || '');
+  const fb2Isbn = stripHtml(pubInfo.match(/<isbn\b[^>]*>([\s\S]*?)<\/isbn>/i)?.[1] || '')
+    .replace(/-/g, '')
+    .trim();
+
+  // Extract all <binary id="..." content-type="...">base64</binary> images
+  const binaryMap = new Map();
+  const images = [];
+  const binRe = /<binary\b([^>]*)>([\s\S]*?)<\/binary>/gi;
+  let binMatch;
+  while ((binMatch = binRe.exec(xml)) !== null) {
+    const attrs = parseAttrs(binMatch[1] || '');
+    const id = attrs.id || '';
+    if (!id) continue;
+    const rawBytes = decodeBase64Bytes(binMatch[2]);
+    if (rawBytes.length < 4) continue;
+    const mime = attrs['content-type'] || detectImageMime(rawBytes);
+    const ext = mime === 'image/png' ? 'png' : mime === 'image/gif' ? 'gif' : 'jpg';
+    const href = `images/fb2_${images.length + 1}.${ext}`;
+    const imgObj = { id, bytes: rawBytes, mime, href };
+    binaryMap.set(id, imgObj);
+    images.push(imgObj);
+  }
+
+  const coverpageMatch = titleInfo.match(/<coverpage\b[^>]*>([\s\S]*?)<\/coverpage>/i);
+  const coverHrefAttr =
+    coverpageMatch?.[1]?.match(/(?:l:|xlink:)?href\s*=\s*["']#?([^"']+)["']/i)?.[1] || '';
+  const coverImg = (coverHrefAttr && binaryMap.get(coverHrefAttr)) || images[0] || null;
+
+  const metadata = sanitizeExtractedMetadata(
+    {
+      title: fb2Title,
+      authors: authorMatches.filter(Boolean).join(', '),
+      comments: fb2Annotation,
+      publisher: fb2Publisher,
+      publishedDate: fb2Year,
+      language: fb2Lang,
+      tags: fb2Genres.join(', '),
+      isbn: fb2Isbn,
+      series: seqAttrs.name || '',
+      seriesIndex: seqAttrs.number || ''
+    },
+    filename
+  );
+
+  const transformFb2BodyFragment = (frag) =>
+    frag
+      .replace(/<title\b[^>]*>([\s\S]*?)<\/title>/gi, (_m, inner) => {
+        const clean = inner.replace(/<\/?p\b[^>]*>/gi, ' ').replace(/\s+/g, ' ').trim();
+        return clean ? `<h2>${clean}</h2>` : '';
+      })
+      .replace(/<subtitle\b[^>]*>([\s\S]*?)<\/subtitle>/gi, (_m, inner) => `<h3>${inner.trim()}</h3>`)
+      .replace(/<epigraph\b[^>]*>([\s\S]*?)<\/epigraph>/gi, (_m, inner) => `<blockquote>${inner}</blockquote>`)
+      .replace(/<cite\b[^>]*>([\s\S]*?)<\/cite>/gi, (_m, inner) => `<blockquote>${inner}</blockquote>`)
+      .replace(/<poem\b[^>]*>([\s\S]*?)<\/poem>/gi, (_m, inner) => `<blockquote>${inner}</blockquote>`)
+      .replace(/<\/?stanza\b[^>]*>/gi, '')
+      .replace(/<v\b[^>]*>([\s\S]*?)<\/v>/gi, (_m, inner) => `<p class="verse">${inner}</p>`)
+      .replace(/<text-author\b[^>]*>([\s\S]*?)<\/text-author>/gi, (_m, inner) => `<p class="book-byline">${inner}</p>`)
+      .replace(/<emphasis\b[^>]*>/gi, '<em>')
+      .replace(/<\/emphasis>/gi, '</em>')
+      .replace(/<strikethrough\b[^>]*>/gi, '<del>')
+      .replace(/<\/strikethrough>/gi, '</del>')
+      .replace(/<empty-line\s*\/?>/gi, '<div class="scene-break">* * *</div>')
+      .replace(/<image\b([^>]*?)\/?>/gi, (_m, attrStr) => {
+        const attrs = parseAttrs(attrStr || '');
+        const rawHref = attrs['l:href'] || attrs['xlink:href'] || attrs.href || '';
+        const id = rawHref.replace(/^#/, '');
+        const found = binaryMap.get(id);
+        return found ? `<div class="lead-img"><img src="${found.href}" alt=""/></div>` : '';
+      })
+      .replace(/<\/?a\b[^>]*>/gi, '');
+
+  const bodyBlocks = extractTopLevelBlocks(xml, 'body');
+  const primaryBody = bodyBlocks[0] || xml;
+  const topSections = extractTopLevelBlocks(primaryBody, 'section');
+
+  const chapters = [];
+  if (topSections.length > 0) {
+    topSections.forEach((secXml, idx) => {
+      const secTitleMatch = secXml.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
+      const secTitle = stripHtml(secTitleMatch?.[1] || '') || `Chapter ${idx + 1}`;
+      const prefix = idx === 0 ? `${makeBookHeaderHtml(metadata)}\n` : '';
+      const bodyHtml = `${prefix}${transformFb2BodyFragment(secXml)}`;
+      chapters.push({
+        id: `chap-${idx + 1}`,
+        filename: `chapter_${String(idx + 1).padStart(3, '0')}.xhtml`,
+        title: secTitle,
+        bodyHtml
+      });
+    });
+  } else {
+    chapters.push({
+      id: 'chap-1',
+      filename: 'chapter_001.xhtml',
+      title: metadata.title,
+      bodyHtml: `${makeBookHeaderHtml(metadata)}\n${transformFb2BodyFragment(primaryBody)}`
+    });
+  }
+
+  const epubBytes = await buildFormattedEpub({
+    JSZipImpl,
+    metadata,
+    chapters,
+    images,
+    cover: coverImg
+  });
+
+  return {
+    passthroughMobi: false,
+    metadata,
     coverBytes: coverImg?.bytes || null,
     coverMime: coverImg?.mime || '',
     epubBytes

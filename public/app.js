@@ -1,5 +1,7 @@
 import {
+  parseAndConvertFb2,
   parseAndConvertMobi,
+  parseAndConvertTxt,
   parseEpub,
   parseFilenameFallback,
   updateEpub
@@ -46,6 +48,8 @@ const els = {
   fieldIsbn: document.getElementById('field-isbn'),
   fieldTags: document.getElementById('field-tags'),
   fieldComments: document.getElementById('field-comments'),
+  reviewCleanWrap: document.getElementById('review-clean-wrap'),
+  fieldCleanFormatting: document.getElementById('field-clean-formatting'),
 
   connectModal: document.getElementById('connect-modal'),
   btnCloseConnect: document.getElementById('btn-close-connect'),
@@ -56,6 +60,7 @@ const els = {
   settingsModal: document.getElementById('settings-modal'),
   btnCloseSettings: document.getElementById('btn-close-settings'),
   settingsForm: document.getElementById('settings-form'),
+  settingCleanFormatting: document.getElementById('setting-clean-formatting'),
   settingAutodelete: document.getElementById('setting-autodelete'),
   settingDelay: document.getElementById('setting-delay'),
   settingPasscode: document.getElementById('setting-passcode'),
@@ -88,6 +93,7 @@ const state = {
   newsTopicsCatalog: [],
   selectedNewsTopics: new Set(['india', 'delhi', 'world', 'tech', 'science', 'health', 'entertainment']),
   customNewsTopics: [],
+  cleanBookFormatting: true,
   activeDraft: null, // either local draft or existing queued book being edited
   selectedCoverUrl: '',
   customCoverData: null, // { bytes: Uint8Array, mime: string, previewUrl: string }
@@ -297,6 +303,12 @@ function openReviewModal(draft) {
   els.fieldTags.value = draft.tags || '';
   els.fieldComments.value = draft.comments || '';
 
+  const showCleanToggle = isLocalDraft && draft.originalExt === 'EPUB';
+  els.reviewCleanWrap.classList.toggle('hidden', !showCleanToggle);
+  if (showCleanToggle) {
+    els.fieldCleanFormatting.checked = state.cleanBookFormatting;
+  }
+
   const suggestions = draft.suggestions || [];
   let autoEnriched = false;
 
@@ -391,10 +403,10 @@ async function handleFileSelected(file) {
   if (!file) return;
   const filename = file.name || 'book.epub';
   const ext = filename.includes('.') ? filename.slice(filename.lastIndexOf('.')).toLowerCase() : '';
-  const allowed = new Set(['.epub', '.mobi', '.azw', '.azw3']);
+  const allowed = new Set(['.epub', '.mobi', '.azw', '.azw3', '.txt', '.fb2']);
 
   if (!allowed.has(ext)) {
-    showToast('Please select an EPUB or MOBI/AZW3 file.');
+    showToast('Please select an EPUB, MOBI, AZW3, FB2, or TXT file.');
     return;
   }
 
@@ -408,6 +420,26 @@ async function handleFileSelected(file) {
 
     if (ext === '.epub') {
       parsed = await parseEpub(buffer, filename);
+    } else if (ext === '.txt') {
+      setBusy(true, 'Formatting TXT → EPUB…', filename);
+      const txtRes = await parseAndConvertTxt(buffer, filename);
+      converted = true;
+      workingBytes = txtRes.epubBytes;
+      parsed = {
+        metadata: txtRes.metadata,
+        coverBytes: null,
+        coverMime: ''
+      };
+    } else if (ext === '.fb2') {
+      setBusy(true, 'Converting FB2 → EPUB…', filename);
+      const fb2Res = await parseAndConvertFb2(buffer, filename);
+      converted = true;
+      workingBytes = fb2Res.epubBytes;
+      parsed = {
+        metadata: fb2Res.metadata,
+        coverBytes: fb2Res.coverBytes,
+        coverMime: fb2Res.coverMime
+      };
     } else {
       setBusy(true, 'Converting MOBI → EPUB…', filename);
       const mobiRes = await parseAndConvertMobi(buffer, filename);
@@ -658,6 +690,8 @@ async function loadHealth() {
     }
 
     const s = data.settings || {};
+    state.cleanBookFormatting = s.cleanBookFormatting !== false;
+    els.settingCleanFormatting.checked = state.cleanBookFormatting;
     els.settingAutodelete.checked = s.autoDeleteAfterTransfer !== false;
     const savedDelay = String(s.autoDeleteDelaySeconds ?? 600);
     const hasDelayOption = [...els.settingDelay.options].some((o) => o.value === savedDelay);
@@ -877,7 +911,11 @@ els.reviewForm.addEventListener('submit', async (e) => {
       if (draft.fileExt === 'epub') {
         const coverAction =
           finalCover?.removed ? null : finalCover?.bytes ? finalCover : undefined;
-        uploadBytes = await updateEpub(draft.workingBytes.buffer, metadata, coverAction);
+        const cleanFormatting =
+          draft.originalExt === 'EPUB' ? els.fieldCleanFormatting.checked : false;
+        uploadBytes = await updateEpub(draft.workingBytes.buffer, metadata, coverAction, undefined, {
+          cleanFormatting
+        });
       }
 
       const coverExt = finalCover?.bytes
@@ -1008,6 +1046,7 @@ els.settingsForm.addEventListener('submit', async (e) => {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        cleanBookFormatting: els.settingCleanFormatting.checked,
         autoDeleteAfterTransfer: els.settingAutodelete.checked,
         autoDeleteDelaySeconds: Number(els.settingDelay.value),
         opdsPasscode: els.settingPasscode.value

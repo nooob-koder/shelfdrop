@@ -77,7 +77,8 @@ class SupabaseBookStore {
       news_custom_queries: [],
       news_include_images: true,
       news_max_per_topic: 4,
-      news_last_generated_at: null
+      news_last_generated_at: null,
+      clean_book_formatting: true
     };
 
     const envAuthActive = Boolean(config.opdsPass || config.opdsUser);
@@ -91,6 +92,7 @@ class SupabaseBookStore {
       newsIncludeImages: row.news_include_images !== false,
       newsMaxPerTopic: Number(row.news_max_per_topic ?? 4),
       newsLastGeneratedAt: row.news_last_generated_at || null,
+      cleanBookFormatting: row.clean_book_formatting !== false,
       envAuthActive,
       authEnabled: envAuthActive || Boolean(row.opds_passcode)
     };
@@ -132,6 +134,10 @@ class SupabaseBookStore {
         typeof patch.newsLastGeneratedAt === 'string'
           ? patch.newsLastGeneratedAt
           : current.newsLastGeneratedAt,
+      clean_book_formatting:
+        typeof patch.cleanBookFormatting === 'boolean'
+          ? patch.cleanBookFormatting
+          : current.cleanBookFormatting,
       updated_at: new Date().toISOString()
     };
 
@@ -480,7 +486,8 @@ class InMemoryBookStore {
       newsCustomQueries: [],
       newsIncludeImages: true,
       newsMaxPerTopic: 4,
-      newsLastGeneratedAt: null
+      newsLastGeneratedAt: null,
+      cleanBookFormatting: true
     };
     this.books = new Map();
     this.files = new Map();
@@ -522,6 +529,9 @@ class InMemoryBookStore {
     }
     if (typeof patch.newsLastGeneratedAt === 'string') {
       this.settings.newsLastGeneratedAt = patch.newsLastGeneratedAt;
+    }
+    if (typeof patch.cleanBookFormatting === 'boolean') {
+      this.settings.cleanBookFormatting = patch.cleanBookFormatting;
     }
     return this.getSettings();
   }
