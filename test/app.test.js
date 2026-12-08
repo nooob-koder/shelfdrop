@@ -430,7 +430,23 @@ test('clean E-Ink formatting restyles messy EPUBs, converts TXT & FB2, and toggl
     'META-INF/container.xml',
     '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>'
   );
-  messyZip.file('OEBPS/Styles/publisher.css', 'p { font-family: Arial; text-indent: 3em; line-height: 1.0; }');
+  messyZip.file(
+    'OEBPS/Styles/publisher.css',
+    `p { font-family: Arial; text-indent: 3em; line-height: 1.0; }
+     .calibre_title { font-size: 1.6em; text-align: center; font-weight: bold; }
+     .calibre_it { font-style: italic; }
+     .epigraph { text-align: right; font-style: italic; }`
+  );
+  messyZip.file(
+    'OEBPS/toc.ncx',
+    `<?xml version="1.0" encoding="utf-8"?>
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+  <navMap>
+    <navPoint id="n1" playOrder="1"><navLabel><text>Preface</text></navLabel><content src="Text/chapter1.xhtml#sigil_preface"/></navPoint>
+    <navPoint id="n2" playOrder="2"><navLabel><text>I. The Dawn</text></navLabel><content src="Text/chapter1.xhtml#sigil_ch1"/></navPoint>
+  </navMap>
+</ncx>`
+  );
   messyZip.file(
     'OEBPS/Text/chapter1.xhtml',
     `<?xml version="1.0" encoding="utf-8"?>
@@ -441,8 +457,10 @@ test('clean E-Ink formatting restyles messy EPUBs, converts TXT & FB2, and toggl
   <style>body { color: #333; margin: 0; }</style>
 </head>
 <body style="font-family: Comic Sans MS; line-height: 1.0;">
-  <h1>Chapter One</h1>
-  <p style="text-indent: 2em; font-size: 9px; page-break-before: always;"><font face="Arial">Clean paragraph text.</font></p>
+  <p id="sigil_preface" class="calibre_title">Preface</p>
+  <p class="epigraph">An opening quote</p>
+  <p id="sigil_ch1" class="calibre99">I. The Dawn</p>
+  <p style="text-indent: 2em; font-size: 9px; page-break-before: always;"><font face="Arial">Clean <span class="calibre_it">italicized</span> paragraph text.</font></p>
   <p>&nbsp;</p>
   <p>&nbsp;</p>
   <p>Second paragraph.</p>
@@ -459,11 +477,12 @@ test('clean E-Ink formatting restyles messy EPUBs, converts TXT & FB2, and toggl
 <package xmlns="http://www.idpf.org/2007/opf" unique-identifier="id" version="2.0">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Messy Book</dc:title><dc:creator>Author</dc:creator></metadata>
   <manifest>
+    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
     <item id="css" href="Styles/publisher.css" media-type="text/css"/>
     <item id="cov" href="Text/cover.xhtml" media-type="application/xhtml+xml"/>
     <item id="ch1" href="Text/chapter1.xhtml" media-type="application/xhtml+xml"/>
   </manifest>
-  <spine><itemref idref="cov"/><itemref idref="ch1"/></spine>
+  <spine toc="ncx"><itemref idref="cov"/><itemref idref="ch1"/></spine>
 </package>`
   );
 
@@ -477,16 +496,21 @@ test('clean E-Ink formatting restyles messy EPUBs, converts TXT & FB2, and toggl
   );
   const cleanedZip = await JSZip.loadAsync(cleanedBytes);
   const cleanCss = await cleanedZip.file('OEBPS/kindrop-clean.css').async('string');
-  assert.match(cleanCss, /line-height: 1\.58/);
+  assert.match(cleanCss, /Bookerly/);
+  assert.match(cleanCss, /line-height: 1\.54/);
 
   const ch1Out = await cleanedZip.file('OEBPS/Text/chapter1.xhtml').async('string');
   assert.doesNotMatch(ch1Out, /publisher\.css/);
   assert.doesNotMatch(ch1Out, /Comic Sans/);
   assert.doesNotMatch(ch1Out, /<font/);
   assert.match(ch1Out, /\.\.\/kindrop-clean\.css/);
+  assert.match(ch1Out, /<h2 id="sigil_preface" class="kd-chapter-title kd-center">Preface<\/h2>/);
+  assert.match(ch1Out, /<h2 id="sigil_ch1" class="kd-chapter-title">I\. The Dawn<\/h2>/);
+  assert.match(ch1Out, /<p class="kd-right kd-italic">An opening quote<\/p>/);
+  assert.match(ch1Out, /<span class="kd-italic">italicized<\/span>/);
   assert.match(ch1Out, /page-break-before:\s*always/);
   assert.match(ch1Out, /scene-break/);
-  assert.match(ch1Out, /Clean paragraph text\./);
+  assert.match(ch1Out, /Clean/);
 
   // SVG cover wrapper page stays untouched
   const covOut = await cleanedZip.file('OEBPS/Text/cover.xhtml').async('string');
@@ -527,7 +551,7 @@ test('clean E-Ink formatting restyles messy EPUBs, converts TXT & FB2, and toggl
   assert.equal(txtRes.metadata.authors, 'Jane Doe');
   const txtZip = await JSZip.loadAsync(txtRes.epubBytes);
   const txtCss = await txtZip.file('OEBPS/styles.css').async('string');
-  assert.match(txtCss, /line-height: 1\.58/);
+  assert.match(txtCss, /line-height: 1\.54/);
   const txtNcx = await txtZip.file('OEBPS/toc.ncx').async('string');
   assert.match(txtNcx, /Chapter 1: The Beginning/);
   assert.match(txtNcx, /Chapter 2: Moving On/);

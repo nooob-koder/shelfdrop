@@ -231,9 +231,9 @@ function detectImageMime(bytes) {
 }
 
 export const KINDROP_EINK_CSS = `html, body {
-  font-family: Georgia, "Times New Roman", serif;
-  line-height: 1.58;
-  margin: 1.15em;
+  font-family: "Bookerly", Georgia, "Times New Roman", serif;
+  line-height: 1.54;
+  margin: 1.1em;
   padding: 0;
   color: #111111;
   background: transparent;
@@ -259,29 +259,55 @@ export const KINDROP_EINK_CSS = `html, body {
   margin: 0;
   text-align: left;
 }
-h1, h2, h3, h4 {
-  font-family: Georgia, "Times New Roman", serif;
-  margin: 1.2em 0 0.45em;
+h1, h2, h3, h4, .kd-chapter-title {
+  font-family: "Bookerly", Georgia, "Times New Roman", serif;
+  font-weight: bold;
+  color: #111111;
+  margin: 1.35em 0 0.65em;
   line-height: 1.25;
   text-align: left;
   page-break-after: avoid;
+  break-after: avoid;
 }
-h1 {
+h1, .kd-chapter-title {
   font-size: 1.5em;
   border-bottom: 1.5px solid #222222;
   padding-bottom: 0.35em;
 }
 h2 {
-  font-size: 1.25em;
+  font-size: 1.3em;
 }
 h3 {
-  font-size: 1.1em;
+  font-size: 1.12em;
+}
+.kd-subtitle {
+  font-size: 1.06em;
+  font-style: italic;
+  font-weight: normal;
+  margin: 0.25em 0 1em;
+  color: #333333;
+  text-align: left;
+}
+.kd-center {
+  text-align: center !important;
+}
+.kd-right {
+  text-align: right !important;
+}
+.kd-bold {
+  font-weight: bold;
+}
+.kd-italic {
+  font-style: italic;
+}
+.kd-smallcaps {
+  font-variant: small-caps;
 }
 p {
   margin: 0 0 0.85em;
   text-indent: 0;
   text-align: justify;
-  line-height: 1.58;
+  line-height: 1.54;
 }
 blockquote {
   margin: 0.9em 1.2em;
@@ -377,7 +403,221 @@ function computeRelativeHref(fromFilePath, toFilePath) {
   return [...ups, ...toParts.slice(common)].join('/') || toParts[toParts.length - 1] || '';
 }
 
-function cleanChapterXhtml(xhtml, cssRelativeHref) {
+function parseFontSizeEm(val) {
+  const s = String(val || '').trim().toLowerCase();
+  if (!s) return 0;
+  if (s === 'large') return 1.2;
+  if (s === 'x-large') return 1.5;
+  if (s === 'xx-large') return 1.8;
+  const num = Number.parseFloat(s);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  if (s.endsWith('em') || s.endsWith('rem')) return num;
+  if (s.endsWith('%')) return num / 100;
+  if (s.endsWith('pt')) return num / 11;
+  if (s.endsWith('px')) return num / 15;
+  return 0;
+}
+
+function extractDeclHints(declText) {
+  const hint = {
+    fontSizeEm: 0,
+    isBold: false,
+    isItalic: false,
+    isCenter: false,
+    isRight: false,
+    isSmallCaps: false
+  };
+  for (const decl of String(declText || '').split(';')) {
+    const idx = decl.indexOf(':');
+    if (idx === -1) continue;
+    const prop = decl.slice(0, idx).trim().toLowerCase();
+    const val = decl.slice(idx + 1).trim().toLowerCase();
+    if (!val) continue;
+    if (prop === 'font-size') {
+      const em = parseFontSizeEm(val);
+      if (em > hint.fontSizeEm) hint.fontSizeEm = em;
+    } else if (prop === 'font-weight') {
+      if (val.includes('bold') || Number.parseInt(val, 10) >= 600) hint.isBold = true;
+    } else if (prop === 'font-style') {
+      if (val.includes('italic') || val.includes('oblique')) hint.isItalic = true;
+    } else if (prop === 'text-align') {
+      if (val.includes('center')) hint.isCenter = true;
+      else if (val.includes('right')) hint.isRight = true;
+    } else if (prop === 'font-variant') {
+      if (val.includes('small-caps')) hint.isSmallCaps = true;
+    }
+  }
+  return hint;
+}
+
+function mergeStyleHints(target, src) {
+  if (!src) return target;
+  if (src.fontSizeEm > target.fontSizeEm) target.fontSizeEm = src.fontSizeEm;
+  if (src.isBold) target.isBold = true;
+  if (src.isItalic) target.isItalic = true;
+  if (src.isCenter) target.isCenter = true;
+  if (src.isRight) target.isRight = true;
+  if (src.isSmallCaps) target.isSmallCaps = true;
+  return target;
+}
+
+function parseCssStyleHints(cssText) {
+  const map = new Map();
+  const cleanCss = String(cssText || '').replace(/\/\*[\s\S]*?\*\//g, '');
+  const ruleRe = /([^{}]+)\{([^{}]+)\}/g;
+  let m;
+  while ((m = ruleRe.exec(cleanCss)) !== null) {
+    const selectorGroup = m[1].trim();
+    if (!selectorGroup || selectorGroup.startsWith('@')) continue;
+    const declHints = extractDeclHints(m[2]);
+    if (
+      !declHints.fontSizeEm &&
+      !declHints.isBold &&
+      !declHints.isItalic &&
+      !declHints.isCenter &&
+      !declHints.isRight &&
+      !declHints.isSmallCaps
+    ) {
+      continue;
+    }
+    for (const sel of selectorGroup.split(',')) {
+      const cleanSel = sel.trim().replace(/:{1,2}[a-z-]+(?:\([^)]*\))?/gi, '');
+      const lastPart = cleanSel.split(/[\s>+~]+/).pop() || '';
+      const clsMatch = lastPart.match(/(?:([a-z0-9]+))?\.([A-Za-z0-9_-]+)/i);
+      if (clsMatch) {
+        const keys = [`.${clsMatch[2].toLowerCase()}`];
+        if (clsMatch[1]) keys.push(`${clsMatch[1].toLowerCase()}.${clsMatch[2].toLowerCase()}`);
+        for (const k of keys) {
+          const prev = map.get(k) || {
+            fontSizeEm: 0,
+            isBold: false,
+            isItalic: false,
+            isCenter: false,
+            isRight: false,
+            isSmallCaps: false
+          };
+          map.set(k, mergeStyleHints(prev, declHints));
+        }
+      }
+    }
+  }
+  return map;
+}
+
+function normalizeTocTitle(str) {
+  return stripHtml(str).toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+async function collectTocHints(zip, opfDir, manifestItems) {
+  const globalTitles = new Set();
+  const byFile = new Map();
+
+  const addHint = (zipPath, anchor, title) => {
+    const normTitle = normalizeTocTitle(title);
+    if (normTitle && normTitle.length <= 140) globalTitles.add(normTitle);
+    if (!zipPath) return;
+    let entry = byFile.get(zipPath);
+    if (!entry) {
+      entry = { titles: new Set(), anchors: new Set() };
+      byFile.set(zipPath, entry);
+    }
+    if (normTitle && normTitle.length <= 140) entry.titles.add(normTitle);
+    if (anchor) entry.anchors.add(anchor);
+  };
+
+  // EPUB 2 NCX
+  const ncxItem =
+    manifestItems.find((it) => (it['media-type'] || '').toLowerCase() === 'application/x-dtbncx+xml') ||
+    manifestItems.find((it) => /\.ncx$/i.test(it.href || ''));
+  if (ncxItem?.href) {
+    const ncxPath = resolveZipPath(opfDir, ncxItem.href);
+    const ncxDir = ncxPath.includes('/') ? ncxPath.slice(0, ncxPath.lastIndexOf('/') + 1) : '';
+    const ncxFile = zip.file(ncxPath);
+    if (ncxFile) {
+      const ncxXml = await ncxFile.async('string');
+      const npRe = /<navPoint\b[^>]*>[\s\S]*?<navLabel[^>]*>\s*<text[^>]*>([\s\S]*?)<\/text>[\s\S]*?<content\b[^>]*src\s*=\s*["']([^"']+)["'][^>]*\/?>/gi;
+      let m;
+      while ((m = npRe.exec(ncxXml)) !== null) {
+        const [hrefFile, anchor] = m[2].split('#');
+        const targetPath = hrefFile ? resolveZipPath(ncxDir, hrefFile) : '';
+        addHint(targetPath, anchor || '', m[1]);
+      }
+    }
+  }
+
+  // EPUB 3 Nav
+  const navItem = manifestItems.find((it) =>
+    (it.properties || '').toLowerCase().split(/\s+/).includes('nav')
+  );
+  if (navItem?.href) {
+    const navPath = resolveZipPath(opfDir, navItem.href);
+    const navDir = navPath.includes('/') ? navPath.slice(0, navPath.lastIndexOf('/') + 1) : '';
+    const navFile = zip.file(navPath);
+    if (navFile) {
+      const navXml = await navFile.async('string');
+      const aRe = /<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+      let m;
+      while ((m = aRe.exec(navXml)) !== null) {
+        const [hrefFile, anchor] = m[1].split('#');
+        const targetPath = hrefFile ? resolveZipPath(navDir, hrefFile) : '';
+        addHint(targetPath, anchor || '', m[2]);
+      }
+    }
+  }
+
+  return { globalTitles, byFile };
+}
+
+const HEADING_CLASS_RE =
+  /(?:^|[-_])(?:chap|chapter|title|head|heading|part|preface|prologue|epilogue|intro|foreword|afterword|subhead|subtitle|section|cn|ct|cht|chtitle|chaptertitle|fmh|bmh|toc[-_]?title)(?:$|[-_\d])/i;
+const TITLE_TEXT_RE =
+  /^(?:preface|prologue|epilogue|foreword|introduction|afterword|acknowledg(?:e)?ments?|dedication|contents|table of contents|conclusion|appendix(?:\s+[\w.-]+)?|chapter\s+[\w.-]+(?:\s*[:.\-\u2014].*)?|part\s+[\w.-]+(?:\s*[:.\-\u2014].*)?|book\s+[\w.-]+(?:\s*[:.\-\u2014].*)?|section\s+[\w.-]+(?:\s*[:.\-\u2014].*)?)$/i;
+
+function resolveElementHints(tag, attrs, cssMap) {
+  const hint = {
+    fontSizeEm: 0,
+    isBold: false,
+    isItalic: false,
+    isCenter: false,
+    isRight: false,
+    isSmallCaps: false
+  };
+  const classNames = String(attrs.class || '')
+    .split(/\s+/)
+    .map((c) => c.trim().toLowerCase())
+    .filter(Boolean);
+  for (const cls of classNames) {
+    mergeStyleHints(hint, cssMap.get(`${tag}.${cls}`));
+    mergeStyleHints(hint, cssMap.get(`.${cls}`));
+  }
+  if (attrs.align) {
+    const al = attrs.align.toLowerCase();
+    if (al === 'center') hint.isCenter = true;
+    else if (al === 'right') hint.isRight = true;
+  }
+  if (attrs.style) {
+    mergeStyleHints(hint, extractDeclHints(attrs.style));
+  }
+  return hint;
+}
+
+function buildSemanticClassList(existingClass, hint, extraClasses = []) {
+  const kept = [];
+  for (const cls of String(existingClass || '').split(/\s+/).filter(Boolean)) {
+    if (cls.startsWith('kd-')) kept.push(cls);
+  }
+  if (hint.isCenter) kept.push('kd-center');
+  else if (hint.isRight) kept.push('kd-right');
+  if (hint.isBold) kept.push('kd-bold');
+  if (hint.isItalic) kept.push('kd-italic');
+  if (hint.isSmallCaps) kept.push('kd-smallcaps');
+  for (const c of extraClasses) {
+    if (c) kept.push(c);
+  }
+  return [...new Set(kept)];
+}
+
+function cleanChapterXhtml(xhtml, cssRelativeHref, cssMap = new Map(), fileToc = null, globalTocTitles = new Set()) {
   const bodyMatch = xhtml.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i);
   const innerBody = bodyMatch ? bodyMatch[1] : xhtml;
   const textOnly = innerBody
@@ -391,10 +631,121 @@ function cleanChapterXhtml(xhtml, cssRelativeHref) {
     return xhtml;
   }
 
+  // Merge any inline <style> rules inside this chapter before stripping <style>
+  const localCssMap = new Map(cssMap);
+  const styleRe = /<style\b[^>]*>([\s\S]*?)<\/style>/gi;
+  let sm;
+  while ((sm = styleRe.exec(xhtml)) !== null) {
+    for (const [k, v] of parseCssStyleHints(sm[1]).entries()) {
+      const prev = localCssMap.get(k) || {
+        fontSizeEm: 0,
+        isBold: false,
+        isItalic: false,
+        isCenter: false,
+        isRight: false,
+        isSmallCaps: false
+      };
+      localCssMap.set(k, mergeStyleHints(prev, v));
+    }
+  }
+
   let out = xhtml
     .replace(/<link\b[^>]*rel\s*=\s*["'][^"']*stylesheet[^"']*["'][^>]*\/?>\s*/gi, '')
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>\s*/gi, '')
-    .replace(/<\/?font\b[^>]*>/gi, '')
+    .replace(/<\/?font\b[^>]*>/gi, '');
+
+  // Preserve bold/italic/small-caps from CSS classes or inline styles on <span> elements before stripping inline styles
+  out = out.replace(/<span\b([^>]*)>/gi, (_m, attrStr) => {
+    const attrs = parseAttrs(attrStr || '');
+    const hint = resolveElementHints('span', attrs, localCssMap);
+    const classes = buildSemanticClassList(attrs.class, {
+      ...hint,
+      isCenter: false,
+      isRight: false
+    });
+    const cleanedStyle = filterInlineStyle(attrs.style || '');
+    const newAttrs = [];
+    if (attrs.id) newAttrs.push(`id="${escapeXml(attrs.id)}"`);
+    if (classes.length) newAttrs.push(`class="${classes.join(' ')}"`);
+    if (cleanedStyle) newAttrs.push(`style="${escapeXml(cleanedStyle)}"`);
+    return `<span${newAttrs.length ? ` ${newAttrs.join(' ')}` : ''}>`;
+  });
+
+  // Preserve / promote headings & aligned blocks on leaf <p>, <div>, and <h1>..<h4> tags
+  out = out.replace(
+    /<(p|div|h1|h2|h3|h4)\b([^>]*)>((?:(?!<(?:p|div|h[1-4])\b)[\s\S])*)<\/\1>/gi,
+    (_full, rawTag, attrStr, innerHtml) => {
+      const tag = rawTag.toLowerCase();
+      const attrs = parseAttrs(attrStr || '');
+      const hint = resolveElementHints(tag, attrs, localCssMap);
+      const plainText = stripHtml(innerHtml).replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+      const normText = plainText.toLowerCase();
+
+      const cleanedStyle = filterInlineStyle(attrs.style || '');
+
+      if (tag.startsWith('h')) {
+        const classes = buildSemanticClassList(attrs.class, {
+          ...hint,
+          isBold: false
+        });
+        const newAttrs = [];
+        if (attrs.id) newAttrs.push(`id="${escapeXml(attrs.id)}"`);
+        if (classes.length) newAttrs.push(`class="${classes.join(' ')}"`);
+        if (cleanedStyle) newAttrs.push(`style="${escapeXml(cleanedStyle)}"`);
+        return `<${tag}${newAttrs.length ? ` ${newAttrs.join(' ')}` : ''}>${innerHtml}</${tag}>`;
+      }
+
+      const id = attrs.id || '';
+      const clsStr = attrs.class || '';
+      const matchesTocAnchor = Boolean(id && fileToc?.anchors?.has(id));
+      const matchesTocText =
+        Boolean(normText && normText.length <= 130) &&
+        Boolean(fileToc?.titles?.has(normText) || globalTocTitles.has(normText));
+      const hasHeadingClass = HEADING_CLASS_RE.test(clsStr) || HEADING_CLASS_RE.test(id);
+      const hasSubClass = /(?:^|[-_])(?:sub|subtitle|subhead|deck)(?:$|[-_\d])/i.test(clsStr);
+      const looksLikeTitleWord = plainText.length > 0 && plainText.length <= 95 && TITLE_TEXT_RE.test(plainText);
+      const isShortBlock = plainText.length > 0 && plainText.length <= 130;
+
+      const isPromotedHeading =
+        isShortBlock &&
+        (matchesTocAnchor ||
+          matchesTocText ||
+          hint.fontSizeEm >= 1.18 ||
+          (hasHeadingClass && !hasSubClass) ||
+          looksLikeTitleWord ||
+          (hint.isBold && hint.isCenter && plainText.length <= 80));
+
+      if (isPromotedHeading) {
+        const classes = ['kd-chapter-title'];
+        if (hint.isCenter) classes.push('kd-center');
+        const newAttrs = [];
+        if (id) newAttrs.push(`id="${escapeXml(id)}"`);
+        newAttrs.push(`class="${classes.join(' ')}"`);
+        if (cleanedStyle) newAttrs.push(`style="${escapeXml(cleanedStyle)}"`);
+        return `<h2 ${newAttrs.join(' ')}>${innerHtml}</h2>`;
+      }
+
+      if (isShortBlock && (hasSubClass || (hint.fontSizeEm >= 1.08 && hint.isItalic))) {
+        const classes = ['kd-subtitle'];
+        if (hint.isCenter) classes.push('kd-center');
+        const newAttrs = [];
+        if (id) newAttrs.push(`id="${escapeXml(id)}"`);
+        newAttrs.push(`class="${classes.join(' ')}"`);
+        if (cleanedStyle) newAttrs.push(`style="${escapeXml(cleanedStyle)}"`);
+        return `<p ${newAttrs.join(' ')}>${innerHtml}</p>`;
+      }
+
+      const classes = buildSemanticClassList(clsStr, hint);
+      const newAttrs = [];
+      if (id) newAttrs.push(`id="${escapeXml(id)}"`);
+      if (classes.length) newAttrs.push(`class="${classes.join(' ')}"`);
+      if (cleanedStyle) newAttrs.push(`style="${escapeXml(cleanedStyle)}"`);
+      return `<${tag}${newAttrs.length ? ` ${newAttrs.join(' ')}` : ''}>${innerHtml}</${tag}>`;
+    }
+  );
+
+  // Strip any remaining inline presentation properties on wrapper containers (body, section, blockquote, etc.)
+  out = out
     .replace(/\s+(?:bgcolor|text|align)\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
     .replace(/\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/gi, (_m, dq, sq) => {
       const cleaned = filterInlineStyle(dq ?? sq ?? '');
@@ -791,12 +1142,18 @@ export async function updateEpub(arrayBuffer, metadata, coverAction, JSZipLib, o
 
     const itemRe = /<item\s+([^>]*?)\/?>/gi;
     let m;
+    const manifestItems = [];
     const htmlItems = [];
+    const cssItems = [];
     while ((m = itemRe.exec(updatedOpf)) !== null) {
       const attrs = parseAttrs(m[1] || '');
+      manifestItems.push(attrs);
       const mt = (attrs['media-type'] || '').toLowerCase();
       const href = attrs.href || '';
-      if (
+      if (href === cleanCssHref) continue;
+      if (mt === 'text/css' || /\.css$/i.test(href)) {
+        cssItems.push(href);
+      } else if (
         mt === 'application/xhtml+xml' ||
         mt === 'text/html' ||
         /\.(?:xhtml|html?)$/i.test(href)
@@ -805,13 +1162,29 @@ export async function updateEpub(arrayBuffer, metadata, coverAction, JSZipLib, o
       }
     }
 
+    const cssParts = [];
+    for (const cssHref of cssItems) {
+      const cssZipPath = resolveZipPath(opfDir, cssHref);
+      const cssFile = zip.file(cssZipPath);
+      if (cssFile) cssParts.push(await cssFile.async('string'));
+    }
+    const bookCssHints = parseCssStyleHints(cssParts.join('\n'));
+    const tocHints = await collectTocHints(zip, opfDir, manifestItems);
+
     for (const href of htmlItems) {
       const zipPath = resolveZipPath(opfDir, href);
       const entry = zip.file(zipPath);
       if (!entry) continue;
       const rawHtml = await entry.async('string');
       const relCss = computeRelativeHref(zipPath, cleanCssZipPath);
-      zip.file(zipPath, cleanChapterXhtml(rawHtml, relCss));
+      const cleanedHtml = cleanChapterXhtml(
+        rawHtml,
+        relCss,
+        bookCssHints,
+        tocHints.byFile.get(zipPath) || null,
+        tocHints.globalTitles
+      );
+      zip.file(zipPath, cleanedHtml);
     }
   }
 
